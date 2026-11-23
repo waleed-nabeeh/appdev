@@ -176,9 +176,14 @@ spec:
 {{ $root.Files.Get "files/backend-select-source.sh" | indent 8 }}
     - name: {{ ternary "create-fanout" "select" $root.Values.applicationBuild.singleRun }}
       image: {{ $root.Values.images.nodejs24 | quote }}
+{{- if $root.Values.applicationBuild.singleRun }}
+      volumeMounts:
+        - {name: default-git-credentials, mountPath: /credentials/git, readOnly: true}
+{{- end }}
       env:
         - {name: ACTION, value: select}
         - {name: NODE_USE_SYSTEM_CA, value: "1"}
+        - {name: PR_CREDENTIALS_PATH, value: $(workspaces.git-credentials.path)}
         - {name: PR_ID, value: $(params.pr-id)}
         - {name: PR_REVISION, value: $(params.source-revision)}
         - {name: PR_TARGET_COMMIT, value: $(params.target-commit)}

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const yaml = require('../../pipelines/chart/files/vendor/js-yaml.js');
 const {selectDiff} = require('../../pipelines/chart/files/backend-dispatch.js');
 const {makeFanoutRun} = require('../../pipelines/chart/files/build-fanout-dispatch.js');
-const {verifyPullRequest, azureReader} = require('../../pipelines/chart/files/azure-pr-check.js');
+const {verifyPullRequest, azureReader, verifyFromEnv} = require('../../pipelines/chart/files/azure-pr-check.js');
 const docs = [];
 yaml.loadAll(require('node:child_process').execFileSync('helm', ['template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'customer-transfer/application-build/values.yaml'], {encoding: 'utf8'}), d => {if(d) docs.push(d);});
 const get = (kind, name) => docs.find(d => d.kind === kind && d.metadata.name === name);
@@ -27,6 +27,8 @@ for (const scope of ['backend', 'frontend']) {
   assert.deepEqual(Object.keys(record.images), selected);
   const task = get('Task',scope+'-build-dispatch');
   const create = task.spec.steps.find(s=>s.name==='create-fanout');
+  assert(create.volumeMounts.some(m=>m.name==='default-git-credentials' && m.mountPath==='/credentials/git' && m.readOnly===true));
+  assert(create.env.some(e=>e.name==='PR_CREDENTIALS_PATH' && e.value==='$(workspaces.git-credentials.path)'));
   assert(create.env.some(e=>e.name==='PR_ID' && e.value==='$(params.pr-id)'));
   const launcher = get('Pipeline','application-'+scope+'-build');
   assert(launcher.spec.params.some(p=>p.name==='pr-id'));
@@ -38,6 +40,23 @@ module.exports = (async()=>{
   const clean = {pullRequestId:7,repository:{remoteUrl:expected.repository},sourceRefName:expected.source,targetRefName:expected.target,status:'active',mergeStatus:'succeeded',lastMergeSourceCommit:{commitId:expected.commit},lastMergeTargetCommit:{commitId:expected.targetCommit}};
   const verify = pr => verifyPullRequest(async()=>pr,expected,async()=>{});
   await verify(clean);
+  const keys = ['MODE','PR_ID','PR_REVISION','PR_TARGET_COMMIT','PR_CREDENTIALS_PATH'];
+  const previous = Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+  try {
+    Object.assign(process.env,{MODE:'diff',PR_ID:'7',PR_REVISION:'feature',PR_TARGET_COMMIT:expected.targetCommit});
+    for (const path of ['', '/workspaces/git-credentials']) {
+      process.env.PR_CREDENTIALS_PATH = path;
+      let readPath;
+      await assert.rejects(verifyFromEnv({sourceUrl:expected.repository,targetBranch:'test'}, {
+        readFileSync(p) {readPath=p;if(p.startsWith('/work/home'))throw Error('EACCES');return '';}
+      },expected.commit), /No matching/);
+      assert.equal(readPath,(path || '/credentials/git')+'/.git-credentials');
+    }
+    process.env.MODE='manual';
+    await verifyFromEnv({}, {readFileSync(){throw Error('Manual build must not read PR credentials');}}, expected.commit);
+  } finally {
+    for(const k of keys) {if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+  }
   // Exercise the HTTP adapter without network access or real credentials.
   const {EventEmitter} = require('node:events');
   for (const status of [200, 401, 403, 302]) {

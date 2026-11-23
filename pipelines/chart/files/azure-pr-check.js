@@ -66,7 +66,9 @@ async function verifyFromEnv(config, fs, commit) {
     source: 'refs/heads/' + (process.env.PR_REVISION || '').replace(/^refs\/heads\//, ''),
     target: 'refs/heads/' + config.targetBranch.replace(/^refs\/heads\//, ''),
     targetCommit: process.env.PR_TARGET_COMMIT};
-  const credentials = fs.readFileSync('/work/home/.git-credentials', 'utf8');
+  // Read the mounted Secret directly: the Git step private HOME can have a different UID.
+  const credentialsPath = process.env.PR_CREDENTIALS_PATH || '/credentials/git';
+  const credentials = fs.readFileSync(credentialsPath + '/.git-credentials', 'utf8');
   await verifyPullRequest(azureReader(config.sourceUrl, id, credentials, require('node:https')), expected,
     ms => new Promise(resolve => setTimeout(resolve, ms)));
   console.log('PR ' + id + ' is active and conflict-free at the requested source and target revisions.');
