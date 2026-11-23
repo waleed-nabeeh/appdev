@@ -113,7 +113,7 @@ for (const scope of ['backend', 'frontend']) {
     reject(() => makeFanoutRun(template, config, selected, commit, 'test', dispatcher, {imageTag}));
   }
 }
-async function renderedLaunch(scope, mode, services, paths, expected) {
+async function renderedLaunch(scope, mode, services, paths, expected, blocked = false) {
   const {config, template} = fixture(documents, scope);
   const task = documents.find(d => d.kind === 'Task' && d.metadata.name === scope + '-build-dispatch');
   const values = Object.fromEntries(task.spec.params.map(p => [p.name, p.default]));
@@ -124,9 +124,10 @@ async function renderedLaunch(scope, mode, services, paths, expected) {
   check(step.command?.join() === 'node' && step.args?.join() === '/config/build-fanout-dispatch.js' && !step.script, 'Factory must execute from mounted code');
   const code = documents.find(d => d.kind === 'ConfigMap' && d.metadata.name === scope + '-dispatch-config').data['build-fanout-dispatch.js'];
   check(typeof code === 'string', 'Missing mounted factory');
-  let created, failure;
+  let created, failure, guarded = false;
   const writes = {};
   const api = async (method, path, body) => {
+    check(guarded, 'Must verify PR before creating or reading fanout');
     if (method === 'GET') return template;
     check(method === 'POST' && path.endsWith('/pipelineruns'), 'Unexpected API request');
     created = body; return body;
@@ -143,12 +144,17 @@ async function renderedLaunch(scope, mode, services, paths, expected) {
   const req = name => {
     if (name === 'node:fs') return fs;
     if (name === 'node:https') return {};
+    if (name === '/config/azure-pr-check.js') return {verifyFromEnv: async () => {guarded = true; if (blocked) throw Error('PR has conflicts');}};
     if (name === '/config/backend-dispatch.js') return {...require('../../pipelines/chart/files/backend-dispatch.js'), kubeClient: () => api};
     throw Error('Unexpected module: ' + name);
   };
   req.main = mod;
   new Function('module', 'require', 'process', 'console', code)(mod, req, proc, {log() {}, error(message) { failure = message; }});
   for (let tick = 0; tick < 16; tick++) await Promise.resolve();
+  if (blocked) {
+    check(proc.exitCode === 1 && failure === 'PR has conflicts' && !created && Object.keys(writes).length === 0, 'Blocked PR must not create fanout or success results');
+    return;
+  }
   check(!proc.exitCode && !failure, failure || 'Rendered launch failed');
   check(created && writes['/tekton/results/services'] === JSON.stringify(expected), 'Diff/CSV selection was not used');
   const params = Object.fromEntries(created.spec.params.map(p => [p.name, p.value]));
@@ -161,6 +167,8 @@ async function renderedLaunch(scope, mode, services, paths, expected) {
   check(params.services === expected.join(',') && created.spec.pipelineSpec.tasks.length === 2 + expected.length * stageCount, 'Generated graph includes unselected lanes');
 }
 module.exports = (async () => {
+  await renderedLaunch('backend', 'diff', '', ['shared/Common.cs'], [], true);
+  await renderedLaunch('frontend', 'diff', '', ['libs/common.ts'], [], true);
   await renderedLaunch('backend', 'diff', '', ['services/acl/MOFA.UnifiedVisaPlatform.ACL/Controller.cs'], ['acl-service']);
   await renderedLaunch('backend', 'diff', '', ['services/acl/Domain.cs', 'services/core/Domain.cs'], ['acl-service', 'core-service']);
   await renderedLaunch('backend', 'diff', '', ['shared/Common.cs'], backendCatalog.map(s => s.name));

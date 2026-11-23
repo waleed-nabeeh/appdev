@@ -118,10 +118,11 @@ if (require.main === module) {
     const {selectServices, selectDiff, kubeClient} = require('/config/backend-dispatch.js');
     const config = JSON.parse(fs.readFileSync('/config/config.json', 'utf8'));
     const commit = fs.readFileSync('/work/commit', 'utf8');
+    await require('/config/azure-pr-check.js').verifyFromEnv(config, fs, commit);
     const paths = process.env.MODE === 'manual' ? [] : fs.readFileSync('/work/changed', 'utf8').split('\0').filter(Boolean);
     const fallback = fs.existsSync('/work/all-services');
     const selected = process.env.MODE === 'manual' ? selectServices(process.env.SERVICES, config.catalog) :
-      selectDiff(paths, config.catalog, fallback);
+      selectDiff(paths, config.catalog, fallback, config.sharedPaths);
     console.log('Selection mode: ' + process.env.MODE);
     if (process.env.MODE !== 'manual') {
       console.log('Changed files:\n' + (paths.join('\n') || '(none)'));

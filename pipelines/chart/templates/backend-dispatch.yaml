@@ -44,8 +44,10 @@ data:
   build-fanout-dispatch.js: |
 {{ $root.Files.Get "files/build-fanout-dispatch.js" | indent 4 }}
 {{- end }}
+  azure-pr-check.js: |
+{{ $root.Files.Get "files/azure-pr-check.js" | indent 4 }}
   config.json: |
-    {{ dict "scope" $scope "sourceUrl" $settings.sourceUrl "env" $settings.env "testsEnabled" $settings.testsEnabled "fanoutPipeline" (printf "application-%s-build-fanout" $scope) "childPipeline" (printf "application-%s-service-build" $scope) "npmAuth" $frontend "catalog" $enabled "imageRepository" $settings.imageRepository "applicationNamePrefix" $settings.dispatch.gitops.applicationNamePrefix "applicationNameSuffix" $settings.dispatch.gitops.applicationNameSuffix "buildServiceAccount" $root.Values.serviceAccount.name "workspaceSize" $settings.workspaceSize "maxParallel" (int $settings.dispatch.maxParallel) "timeoutSeconds" (int $settings.dispatch.timeoutSeconds) "childTimeout" $settings.dispatch.childTimeout "versioning" $root.Values.versioning | toJson }}
+    {{ dict "sharedPaths" $settings.dispatch.sharedPaths "targetBranch" $settings.dispatch.triggers.targetBranch "scope" $scope "sourceUrl" $settings.sourceUrl "env" $settings.env "testsEnabled" $settings.testsEnabled "fanoutPipeline" (printf "application-%s-build-fanout" $scope) "childPipeline" (printf "application-%s-service-build" $scope) "npmAuth" $frontend "catalog" $enabled "imageRepository" $settings.imageRepository "applicationNamePrefix" $settings.dispatch.gitops.applicationNamePrefix "applicationNameSuffix" $settings.dispatch.gitops.applicationNameSuffix "buildServiceAccount" $root.Values.serviceAccount.name "workspaceSize" $settings.workspaceSize "maxParallel" (int $settings.dispatch.maxParallel) "timeoutSeconds" (int $settings.dispatch.timeoutSeconds) "childTimeout" $settings.dispatch.childTimeout "versioning" $root.Values.versioning | toJson }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -114,6 +116,7 @@ spec:
     - {name: selection-mode, type: string, default: manual}
     - {name: source-revision, type: string, default: {{ $settings.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: ""}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
     - {name: target-commit, type: string, default: ""}
   workspaces:
     - name: git-credentials
@@ -175,6 +178,10 @@ spec:
       image: {{ $root.Values.images.nodejs24 | quote }}
       env:
         - {name: ACTION, value: select}
+        - {name: NODE_USE_SYSTEM_CA, value: "1"}
+        - {name: PR_ID, value: $(params.pr-id)}
+        - {name: PR_REVISION, value: $(params.source-revision)}
+        - {name: PR_TARGET_COMMIT, value: $(params.target-commit)}
         - {name: SERVICES, value: $(params.services)}
 {{- if $root.Values.applicationBuild.singleRun }}
         - {name: REVISION, value: $(params.source-revision)}
@@ -214,6 +221,7 @@ spec:
     - {name: source-commit, type: string, default: "", description: "Optional full SHA; empty resolves the source branch"}
     - {name: image-tag, type: string, default: "", description: {{ ternary "Leave empty: automatic semantic versioning rejects manual image tags" "Optional image tag for all selected services; empty uses the first eight source SHA characters" $root.Values.versioning.enabled | quote }}}
     - {name: selection-mode, type: string, default: manual, description: "Leave manual for console starts; PR triggers use diff"}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
     - {name: target-commit, type: string, default: "", description: "Required only for PR diff selection"}
   results:
     - {name: build-pipeline-run, value: $(tasks.dispatch.results.pipeline-run)}
@@ -230,6 +238,7 @@ spec:
         - {name: source-commit, value: $(params.source-commit)}
         - {name: image-tag, value: $(params.image-tag)}
         - {name: selection-mode, value: $(params.selection-mode)}
+        - {name: pr-id, value: $(params.pr-id)}
         - {name: target-commit, value: $(params.target-commit)}
 {{- end }}
 {{- if not $root.Values.applicationBuild.singleRun }}
@@ -398,6 +407,7 @@ spec:
     - {name: selection-mode, type: string, default: manual, description: "manual uses services; diff uses source-commit and target-commit"}
     - {name: source-revision, type: string, default: {{ $settings.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: "", description: "Optional full source SHA; empty resolves source-revision HEAD"}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
     - {name: target-commit, type: string, default: "", description: "Full target SHA required only for diff/PR selection"}
   results:
     - {name: source-commit, value: $(tasks.select.results.commit)}
@@ -414,6 +424,7 @@ spec:
         - {name: selection-mode, value: $(params.selection-mode)}
         - {name: source-revision, value: $(params.source-revision)}
         - {name: source-commit, value: $(params.source-commit)}
+        - {name: pr-id, value: $(params.pr-id)}
         - {name: target-commit, value: $(params.target-commit)}
       workspaces:
         - {name: git-credentials, workspace: git-credentials}

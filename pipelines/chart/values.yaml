@@ -68,6 +68,8 @@ backendBuild:
   buildArgs:
     - CERT_KEYWORD=dev
   dispatch:
+    # Shared paths from service-dev.yaml; changes rebuild all enabled services.
+    sharedPaths: ["shared", "certificates"]
     enabled: false
     imagePullSecrets:
       - name: registry-auth
@@ -96,6 +98,8 @@ frontendRelease:
   buildArgs:
     - BUILD_ENVIRONMENT=dev
   dispatch:
+    # Shared paths from service-dev.yaml; changes rebuild all enabled services.
+    sharedPaths: ["libs", "package.json"]
     enabled: false
     imagePullSecrets:
       - name: registry-auth

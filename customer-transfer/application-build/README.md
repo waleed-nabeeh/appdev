@@ -597,3 +597,69 @@ Validation references: [Helm 3 OCI registries](https://helm.sh/docs/v3/topics/re
 Local check: `ruby tests/foundation-ci/validate.rb` (set `HELM_TEST_BINARY` to a
 Helm 3.19.0 binary to match the pipeline image). Registry publication in this
 check is mocked; customer Quay publication and UI execution require a live run.
+
+### Shared changes and active PR conflict checks
+
+The selected-service dispatcher supports all affected services in one PR. Its
+single combined GitOps update waits for every selected signing lane. Customer
+allowlists remain 14 backend services and three frontend portals.
+
+Shared paths are explicit in chart values:
+
+- `backendBuild.dispatch.sharedPaths`: `shared`, `certificates`.
+- `frontendRelease.dispatch.sharedPaths`: `libs`, `package.json`.
+
+These cover the shared dependencies listed in the backend/frontend
+`service-dev.yaml` reference files (frontend libraries are conservatively grouped
+under `libs`). Any matching change selects all enabled services in that scope.
+The existing conservative all-services fallback for unmapped/build files remains.
+Paths use directory boundaries; this is a Helm-managed mapping, not a live read
+of `service-dev.yaml`. Update the values if the application directory layout changes.
+
+PR-created and PR-updated hooks still target active PRs against `test`; reviewer
+approval/merge is not required by this mode. Both Azure service hook subscriptions
+must be enabled by the Azure administrator. The webhook passes `pr-id`, source
+SHA, and target SHA to the dispatcher. After source diff resolution, and before
+launching any application build, it queries the configured repository's Azure
+PR REST endpoint (API 6.0) using the existing Vault-synchronized Git credential.
+Only an active, non-fork PR with matching source/target refs and SHAs and live
+`mergeStatus=succeeded` can launch. Conflicts, policy rejection, stale events,
+inactive PRs, HTTP/auth errors and unknown states fail closed. Pending evaluation
+is polled seven times with ten-second intervals; pending timeout requires a fresh
+launcher retry after Azure completes evaluation. The launcher fails with a clear
+reason and creates no fanout on rejection; it does not report a successful build.
+Manual `selection-mode=manual` builds do not call the PR API. Manual diff runs
+must now provide the matching `pr-id`.
+
+Pushing a conflict resolution normally changes the source SHA and emits an updated
+PR event, creating a new launcher. Duplicate events for the same PR and source/
+target SHA pair retain the existing deterministic launcher name. If no new event
+arrives, rerun the launcher after verifying current PR state; no automatic polling
+service or scheduler is installed. A successful check is a point-in-time check,
+not a lock on further PR changes.
+
+Customer validation after the normal Helm upgrade:
+
+1. PR changing two backend services: both lanes and GitOps entries must be selected.
+2. PR changing two frontend portals: both lanes and GitOps entries must be selected.
+3. Backend `shared`/`certificates` changes: all 14 enabled lanes must be selected.
+4. Frontend library changes: all three enabled portal lanes must be selected.
+5. Conflicted PR: launcher fails with merge status; no build fanout is created.
+6. Push conflict resolution: updated PR starts a fresh launcher and clean PR builds.
+7. Duplicate/stale event: no duplicate launcher or stale build is accepted.
+8. Confirm existing manual service selection and versioning still work.
+
+Local regression coverage:
+
+```bash
+helm lint pipelines/chart -f customer-transfer/application-build/values.yaml
+ruby tests/application-build/validate.rb
+ruby tests/backend-build/dispatch-validate.rb
+ruby tests/application-build/versioning-validate.rb
+node tests/application-build/pr-selection.test.cjs
+node tests/application-build/fanout.test.cjs
+node tests/application-build/versioning.test.cjs
+```
+
+Azure merge status reference:
+https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-request?view=azure-devops-rest-6.0

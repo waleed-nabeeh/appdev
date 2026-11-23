@@ -76,6 +76,7 @@ backendBuild:
   workspaceSize: 3Gi
   allowTestFailure: false
   dispatch:
+    sharedPaths: ["shared", "certificates"]
     enabled: true
     triggers:
       enabled: true
@@ -112,6 +113,7 @@ frontendRelease:
   - operational-portal
   workspaceSize: 3Gi
   dispatch:
+    sharedPaths: ["libs", "package.json"]
     enabled: true
     gitops:
       enabled: true

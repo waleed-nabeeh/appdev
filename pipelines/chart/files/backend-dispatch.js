@@ -15,12 +15,13 @@ function selectServices(input, catalog) {
   return unique;
 }
 
-function selectDiff(paths, catalog, fallback) {
+function selectDiff(paths, catalog, fallback, sharedPaths = []) {
   const all = catalog.map(s => s.name);
   if (fallback) return all;
   const selected = new Set();
   for (const path of paths) {
     if (!path) continue;
+    if (sharedPaths.some(prefix => path === prefix.replace(/\/$/, '') || path.startsWith(prefix.replace(/\/$/, '') + '/'))) return all;
     // Scope changes only when they match exactly one declared service area.
     // Libraries/contracts, build metadata, shared code and unmapped paths affect all.
     if (/\.(csproj|props|targets|sln|slnx)$/i.test(path)) return all;
@@ -204,8 +205,9 @@ if (require.main === module) {
     if (process.env.ACTION === 'select') {
       const commit = fs.readFileSync('/work/commit', 'utf8');
       check(sha(commit), 'Invalid resolved SHA');
+      await require('/config/azure-pr-check.js').verifyFromEnv(config, fs, commit);
       const selected = process.env.MODE === 'manual' ? selectServices(process.env.SERVICES, config.catalog) :
-        selectDiff(fs.readFileSync('/work/changed', 'utf8').split('\0'), config.catalog, fs.existsSync('/work/all-services'));
+        selectDiff(fs.readFileSync('/work/changed', 'utf8').split('\0'), config.catalog, fs.existsSync('/work/all-services'), config.sharedPaths);
       fs.writeFileSync('/tekton/results/services', JSON.stringify(selected));
       fs.writeFileSync('/tekton/results/commit', commit);
       console.log('Selected services: ' + (selected.join(',') || '(none)'));

@@ -120,6 +120,7 @@ spec:
           - {name: source-url, value: {{ $settings.sourceUrl | quote }}}
           - {name: env, value: {{ $settings.env | quote }}}
 {{- end }}
+          - {name: pr-id, value: $(tt.params.pr-id)}
           - {name: selection-mode, value: diff}
           - {name: source-revision, value: $(tt.params.source-revision)}
           - {name: source-commit, value: $(tt.params.source-commit)}
