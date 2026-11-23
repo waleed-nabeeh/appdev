@@ -23,6 +23,33 @@ for (const scope of ['backend', 'frontend']) {
       app.overrideValues.env = {ENVIRONMENT: env};
     }
   }
+  // Production promotion consumes existing RC versions; it must not allocate,
+  // strip suffixes, or change different services to one global image version.
+  const rcSource = clone(source);
+  catalog.forEach((service, index) => {
+    rcSource['argocd-applications'].applications['pre-' + service.name].overrideValues.image.tag =
+      '1.0.' + index + '-rc.' + (index + 1);
+  });
+  for (const count of [1, 2, catalog.length]) {
+    const names = catalog.slice(0, count).map(s => s.name);
+    const plan = makePlan(rcSource, targets, config, names.join(','));
+    const entries = parseImages(packImages(plan.entries), config);
+    const verified = Object.fromEntries(names.map(name => [name, 'sha256:' + 'e'.repeat(64)]));
+    const result = promote(plan, rcSource, targets, config, verified);
+    for (const env of ['prod', 'dr']) {
+      for (const service of catalog) {
+        const key = 'pre-' + service.name;
+        const actual = result[env]['argocd-applications'].applications[key].overrideValues.image;
+        const expected = (names.includes(service.name) ? rcSource : targets[env])['argocd-applications'].applications[key].overrideValues.image;
+        check(actual.tag === expected.tag && actual.repository === expected.repository,
+          'RC promotion changed a selected version or an unselected image');
+      }
+    }
+    check(entries.every(entry => entry.tag === rcSource['argocd-applications'].applications['pre-' + entry.service].overrideValues.image.tag),
+      'Task results changed RC versions');
+    check(JSON.stringify(promote(plan, rcSource, targets, config, verified)) === JSON.stringify(result),
+      'Retry changed promoted RC versions');
+  }
   const originalSource = JSON.stringify(source), originalTargets = JSON.stringify(targets);
   check(selectedServices(' ' + catalog[0].name + ',' + catalog[0].name + ' ', catalog).length === 1, 'CSV must trim/deduplicate');
   for (const count of [1, 2, catalog.length]) {
