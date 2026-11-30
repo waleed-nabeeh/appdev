@@ -25,13 +25,31 @@ All files remain in **RedHat_HelmCharts, branch dev, directory app-chart/**.
 Production is the default `target-environment`. DR is updated and synchronized
 only by explicitly starting a promotion with `target-environment=dr`. A run never
 updates both environments. Backend and frontend remain separate runs.
-Customer target Application prefixes remain `pre-` in all three files, matching
-the existing deployment values. PROD and DR file selection remains independent.
-Identical Application names must use separate Argo namespaces/instances before
-enabling sync; separate YAML filenames alone do not isolate Applications.
-Existing target files need the corresponding names. They are never renamed or
-silently overwritten. Configure Helm target prefixes if approved existing names
-are different; Applications sharing an Argo namespace must have unique names.
+Customer target Application prefixes are `prod-` and `dr-`; preprod stays `pre-`.
+
+## Temporary first-task preparation
+
+Customer values currently enable `applicationPromotion.prepareEnvironmentFiles`.
+The first `prepare-environment-values` Task commits BOTH target files for its scope
+before image verification/promotion. Backend prepares prod-backend.yaml and
+dr-backend.yaml; run frontend promotion separately to prepare its two files.
+
+- If absent, a target is copied from the captured preprod source values.
+- Existing target files keep their own environment configuration.
+- `pre-*` Application map keys and their `name` fields become `prod-*`/`dr-*`.
+- Auto-sync is disabled in prepared target application definitions.
+- Existing image tags, namespaces, routes, projects and Secret references are
+  preserved. No global string replacement is performed.
+- Already prepared files create no new change; conflicting old/new keys fail.
+
+This is explicitly temporary Git file preparation, NOT real environment
+configuration. Any remaining `pre` references in namespaces, routes, Secrets or
+application settings require environment-specific review; they are not inferred.
+It requires `sync-argocd=false` and refuses to run with Argo synchronization enabled.
+Disable `prepareEnvironmentFiles` after reviewing the files and before enabling
+Argo sync. After preparation, the normal promotion updates only the selected
+environment's images; ongoing DR promotion remains manual. This first Task's Git
+commit persists even if subsequent image verification/promotion fails.
 
 ## First run: create a missing file once
 
@@ -173,6 +191,7 @@ helm lint pipelines/chart -f customer-transfer/application-build/values.yaml
 ruby tests/promotion/validate.rb
 node tests/promotion/promotion.test.cjs
 node tests/promotion/argocd.test.cjs
+node tests/promotion/prepare-values.test.cjs
 git diff --check
 ```
 

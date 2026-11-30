@@ -13,7 +13,7 @@ if git diff --cached --quiet; then
   git merge --ff-only FETCH_HEAD
   echo 'Selected target already contains the selected image references; no Git commit needed.'
 else
-  git commit -m "Promote $SCOPE images to ${TARGET_ENVIRONMENT:-production and DR} [skip ci]" \
+  git commit -m "${COMMIT_SUBJECT:-Promote $SCOPE images to ${TARGET_ENVIRONMENT:-production and DR} [skip ci]}" \
     -m "Source GitOps commit: $(cat /work/source-commit)"
   pushed=false
   for attempt in 1 2 3; do

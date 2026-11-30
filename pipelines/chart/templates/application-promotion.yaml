@@ -31,6 +31,8 @@ data:
 {{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
   promotion-argocd.js: |
 {{ $root.Files.Get "files/promotion-argocd.js" | indent 4 }}
+  promotion-prepare-values.js: |
+{{ $root.Files.Get "files/promotion-prepare-values.js" | indent 4 }}
   application-promotion.js: |
 {{ $root.Files.Get "files/application-promotion.js" | indent 4 }}
 {{- range $phase := list "read-release-manifest" "get-approved-artifacts" "verify-image" "update-gitops" }}
@@ -230,7 +232,13 @@ spec:
     - {name: services, value: $(tasks.read-release-manifest.results.services)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
+    - name: prepare-environment-values
+      taskRef: {name: {{ $scope }}-promotion-prepare-environment-values}
+      params:
+        - {name: sync-argocd, value: $(params.sync-argocd)}
+        - {name: gitops-commit, value: $(params.gitops-commit)}
     - name: validate-deployment
+      runAfter: [prepare-environment-values]
       taskRef: {name: {{ $scope }}-promotion-argocd}
       params:
         - {name: sync-enabled, value: $(params.sync-argocd)}

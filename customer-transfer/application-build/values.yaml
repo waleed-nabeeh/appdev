@@ -48,6 +48,8 @@ pvcCleanup:
   dryRun: false
 applicationPromotion:
   enabled: true
+  # TEMPORARY: first task prepares both target files; keep Argo sync disabled.
+  prepareEnvironmentFiles: true
   # Promotion reads preprod and writes the selected environment in this repository/branch.
   gitops:
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
@@ -69,10 +71,10 @@ applicationPromotion:
     initialValues:
       prod: ""
       dr: ""
-  # Preserve existing Application keys in the separate PROD and DR values files.
+  # First-task preparation migrates pre-* keys to the environment prefix.
   targets:
-    - {name: prod, applicationPrefix: "pre-"}
-    - {name: dr, applicationPrefix: "pre-"}
+    - {name: prod, applicationPrefix: "prod-"}
+    - {name: dr, applicationPrefix: "dr-"}
   argo:
     # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
     syncEnabled: false

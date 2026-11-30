@@ -28,13 +28,13 @@ docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }
   pipeline = find.call('Pipeline', "application-#{scope}-promotion")['spec']
-  phases = %w[validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
+  phases = %w[prepare-environment-values validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
   definitions = phases.to_h { |phase| [phase, find.call('Task', "#{scope}-promotion-#{%w[validate-deployment argocd-sync].include?(phase) ? 'argocd' : phase}")['spec']] }
   config = JSON.parse(find.call('ConfigMap', "#{scope}-promotion-code")['data']['promotion.json'])
   check(config['catalog'].size == (scope == 'backend' ? 14 : 3), 'Promotion catalog must match current build allowlist')
   check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
-  check(config['targets'].map { |t| t['applicationPrefix'] } == %w[pre- pre-], 'Preserve the existing pre-* target keys in both destination files')
+  check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'Preparation must use distinct environment Application names')
   check(pipeline['params'].find { |p| p['name'] == 'services' }['default'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing UI defaults')
   check(pipeline['params'].find { |p| p['name'] == 'sync-argocd' }['default'] == 'false', 'Customer temporary default must allow GitOps-only mode')
   check(pipeline['params'].find { |p| p['name'] == 'target-environment' }['default'] == 'prod', 'Production must be the default; DR explicitly selected')
@@ -91,7 +91,7 @@ Dir.mktmpdir do |tmp|
   _, _, status = Open3.capture3(env.merge('TEST_DIGEST' => 'invalid'), 'sh', script)
   check(!status.success?, 'Invalid registry digest must block promotion')
 end
-puts 'Passed promotion Helm references, existing target-key preservation, Argo stages, no-PVC flow and tag-race rejection'
+puts 'Passed promotion Helm references, temporary first-task preparation, Argo stages and tag-race rejection'
 Dir.mktmpdir do |tmp|
   remote = File.join(tmp, 'remote.git')
   seed = File.join(tmp, 'seed')

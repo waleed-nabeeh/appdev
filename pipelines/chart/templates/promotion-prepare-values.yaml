@@ -1,0 +1,67 @@
+{{- if .Values.applicationPromotion.enabled }}
+{{- range $scope := list "backend" "frontend" }}
+{{- $settings := index $.Values.applicationPromotion $scope }}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-promotion-prepare-environment-values
+  namespace: {{ $.Release.Namespace }}
+spec:
+  params:
+    - {name: sync-argocd, type: string}
+    - {name: gitops-commit, type: string, default: ""}
+  volumes:
+    - name: work
+      emptyDir: {}
+    - name: git-credentials
+      secret: {secretName: git-credentials}
+    - name: config
+      projected:
+        sources:
+          - configMap: {name: {{ $scope }}-promotion-code}
+          - configMap: {name: gitops-yaml-code}
+  stepTemplate:
+    volumeMounts:
+      - {name: work, mountPath: /work}
+      - {name: config, mountPath: /config, readOnly: true}
+    env:
+      - {name: HOME, value: /work/home}
+      - {name: PREPARE_VALUES, value: {{ $.Values.applicationPromotion.prepareEnvironmentFiles | toString | quote }}}
+      - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
+      - {name: GITOPS_URL, value: {{ $.Values.applicationPromotion.gitops.repository | quote }}}
+      - {name: GITOPS_BRANCH, value: {{ $.Values.applicationPromotion.gitops.revision | quote }}}
+      - {name: SOURCE_FILE, value: {{ $settings.sourceFile | quote }}}
+      - {name: APPROVED_COMMIT, value: $(params.gitops-commit)}
+      - {name: COMMIT_SUBJECT, value: "Prepare {{ $scope }} PROD/DR Application values [skip ci]"}
+      - {name: SCOPE, value: {{ $scope | quote }}}
+  steps:
+    - name: clone
+      image: {{ $.Values.images.git | quote }}
+      volumeMounts:
+        - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+      script: |
+        #!/bin/sh
+        set -eu
+        if [ "$PREPARE_VALUES" != true ]; then exit 0; fi
+        if [ "$SYNC_ARGOCD" != false ]; then
+          echo 'Temporary file preparation requires sync-argocd=false. Disable prepareEnvironmentFiles after reviewing environment configuration.' >&2
+          exit 1
+        fi
+{{ $.Files.Get "files/promotion-clone.sh" | indent 8 }}
+    - name: prepare-files
+      image: {{ $.Values.images.nodejs24 | quote }}
+      script: |
+        #!/bin/sh
+        set -eu
+        if [ "$PREPARE_VALUES" = true ]; then node /config/promotion-prepare-values.js; fi
+    - name: commit-files
+      image: {{ $.Values.images.git | quote }}
+      script: |
+        #!/bin/sh
+        set -eu
+        if [ "$PREPARE_VALUES" != true ]; then exit 0; fi
+        mkdir -p /work/results
+{{ $.Files.Get "files/promotion-push.sh" | replace "/tekton/results/gitops-commit" "/work/results/gitops-commit" | indent 8 }}
+{{- end }}
+{{- end }}
