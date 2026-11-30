@@ -34,7 +34,7 @@ docs = YAML.load_stream(run(*command)).compact
   check(config['catalog'].size == (scope == 'backend' ? 14 : 3), 'Promotion catalog must match current build allowlist')
   check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
-  check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'PROD and DR must have distinct Application identities')
+  check(config['targets'].map { |t| t['applicationPrefix'] } == %w[pre- pre-], 'Preserve the existing pre-* target keys in both destination files')
   check(pipeline['params'].find { |p| p['name'] == 'services' }['default'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing UI defaults')
   check(pipeline['params'].find { |p| p['name'] == 'sync-argocd' }['default'] == 'false', 'Customer temporary default must allow GitOps-only mode')
   check(pipeline['params'].find { |p| p['name'] == 'target-environment' }['default'] == 'prod', 'Production must be the default; DR explicitly selected')
@@ -91,7 +91,7 @@ Dir.mktmpdir do |tmp|
   _, _, status = Open3.capture3(env.merge('TEST_DIGEST' => 'invalid'), 'sh', script)
   check(!status.success?, 'Invalid registry digest must block promotion')
 end
-puts 'Passed promotion Helm references, PROD/DR identity separation, Argo stages, no-PVC flow and tag-race rejection'
+puts 'Passed promotion Helm references, existing target-key preservation, Argo stages, no-PVC flow and tag-race rejection'
 Dir.mktmpdir do |tmp|
   remote = File.join(tmp, 'remote.git')
   seed = File.join(tmp, 'seed')

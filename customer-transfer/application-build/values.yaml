@@ -69,10 +69,10 @@ applicationPromotion:
     initialValues:
       prod: ""
       dr: ""
-  # Separate Application identities for the production and manual DR roots.
+  # Preserve existing Application keys in the separate PROD and DR values files.
   targets:
-    - {name: prod, applicationPrefix: "prod-"}
-    - {name: dr, applicationPrefix: "dr-"}
+    - {name: prod, applicationPrefix: "pre-"}
+    - {name: dr, applicationPrefix: "pre-"}
   argo:
     # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
     syncEnabled: false

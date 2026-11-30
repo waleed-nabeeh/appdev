@@ -25,7 +25,10 @@ All files remain in **RedHat_HelmCharts, branch dev, directory app-chart/**.
 Production is the default `target-environment`. DR is updated and synchronized
 only by explicitly starting a promotion with `target-environment=dr`. A run never
 updates both environments. Backend and frontend remain separate runs.
-Customer target Application prefixes are `prod-` and `dr-`; preprod remains `pre-`.
+Customer target Application prefixes remain `pre-` in all three files, matching
+the existing deployment values. PROD and DR file selection remains independent.
+Identical Application names must use separate Argo namespaces/instances before
+enabling sync; separate YAML filenames alone do not isolate Applications.
 Existing target files need the corresponding names. They are never renamed or
 silently overwritten. Configure Helm target prefixes if approved existing names
 are different; Applications sharing an Argo namespace must have unique names.
@@ -88,9 +91,9 @@ applicationPromotion:
       - namespace: actual-argo-namespace
         applications:
           - actual-prod-backend-root
-          - prod-acl-service
-          # Add every other permitted PROD backend/portal and root.
-          # Add DR roots/children here or in a separate namespace entry.
+          - pre-acl-service
+          # Add every other permitted backend/portal and root.
+          # Add DR roots/children in a separate namespace/Argo instance when names match.
 ```
 
 Helm creates get/patch access only for those names and binds it to the pipeline
