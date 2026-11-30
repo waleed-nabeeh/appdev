@@ -223,7 +223,7 @@ spec:
     - {name: argo-namespace, type: string, default: "", description: "Namespace containing the existing Argo root and child Applications"}
     - {name: argo-root-application, type: string, default: "", description: "Existing Git-backed root Application loading the selected target values file"}
     - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
-    - {name: gitops-commit, type: string, default: "", description: "Required approved full GitOps SHA"}
+    - {name: gitops-commit, type: string, default: "", description: "Optional full GitOps SHA; empty snapshots branch HEAD once at the read stage"}
   results:
     - {name: deployment-status, value: $(tasks.argocd-sync.results.deployment-status)}
     - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}

@@ -14,7 +14,7 @@ spec:
     pipeline: 1h0m0s
   params:
     - {name: target-environment, value: prod}
-    - {name: gitops-commit, value: "REPLACE_WITH_APPROVED_40_CHARACTER_GITOPS_SHA"}
+    - {name: gitops-commit, value: ""}
     - {name: argo-namespace, value: "REPLACE_WITH_ARGO_NAMESPACE"}
     - {name: argo-root-application, value: "REPLACE_WITH_PROD_ROOT_APPLICATION"}
     - name: services

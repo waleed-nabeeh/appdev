@@ -169,6 +169,16 @@ Dir.mktmpdir do |tmp|
   check(File.read(File.join(work, 'approved-source.yaml')) == 'backend.yaml-old', 'Promotion must read the pinned source revision')
   check(File.read(File.join(work, 'repo/backend.yaml')) == 'newer-preproduction-source' && File.read(File.join(work, 'repo/prod-backend.yaml')) == 'production-only', 'Historical source must not reset current target state')
   check(File.read(File.join(results, 'source-commit')) == base && File.read(File.join(results, 'base-commit')).size == 40, 'Read Task must emit the pinned source and current base for the update Task')
+  # Empty input captures the current HEAD once, including its exact source values.
+  head_work = File.join(tmp, 'head-work')
+  head_results = File.join(tmp, 'head-results')
+  [head_work, head_results].each { |d| FileUtils.mkdir_p(d) }
+  File.write(filename, source_step.gsub(work, head_work).gsub(results, head_results))
+  _, error, status = Open3.capture3(env.merge('HOME' => File.join(tmp, 'head-home'), 'APPROVED_COMMIT' => ''), 'sh', filename)
+  check(status.success?, error)
+  captured = File.read(File.join(head_results, 'source-commit'))
+  check(captured == run('git', '--git-dir', remote, 'rev-parse', 'dev').strip, 'Empty SHA must capture branch HEAD')
+  check(File.read(File.join(head_work, 'approved-source.yaml')) == 'newer-preproduction-source', 'Snapshot source must match captured HEAD')
   update_work = File.join(tmp, 'update-work')
   FileUtils.mkdir_p(update_work)
   File.write(filename, source_step.gsub(work, update_work))

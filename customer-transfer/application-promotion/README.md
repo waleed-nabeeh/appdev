@@ -65,8 +65,8 @@ be rendered: do not copy preprod namespaces, routes or appsettings into PROD.
 
 Customer values currently set `applicationPromotion.argo.syncEnabled: false`.
 New promotion runs therefore default `sync-argocd=false`: leave Argo namespace
-and root inputs empty. Preflight still requires the approved full GitOps SHA,
-but does not call Argo/Kubernetes APIs in this mode. Image lookup, signature
+and root inputs empty. The GitOps SHA may be left empty to snapshot branch HEAD at the read stage.
+No Argo/Kubernetes API calls are made in this mode. Image lookup, signature
 verification, target initialization and GitOps updates still run. Final status
 is `gitops-updated`, not deployed or healthy. DR remains explicitly selected.
 
@@ -113,7 +113,7 @@ this initial implementation. No changes to Argo controller configuration occur.
 | --- | --- |
 | target-environment | prod (default), or explicitly dr for manual DR |
 | services | Allowed service CSV or all; begin with acl-service/admin-portal |
-| gitops-commit | Exact approved 40-character GitOps source SHA; required by preflight |
+| gitops-commit | Optional full GitOps source SHA; empty captures branch HEAD once and pins that snapshot throughout the run |
 | sync-argocd | false for temporary GitOps-only mode; true to synchronize and wait for health |
 | argo-namespace | Required only with sync-argocd=true |
 | argo-root-application | Required only with sync-argocd=true; existing root loading the target file |

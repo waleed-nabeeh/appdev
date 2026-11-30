@@ -5,7 +5,8 @@ function name(value) { return typeof value === 'string' && value.length <= 253 &
 async function deploy(api, input, sleep, now, yaml = require('./vendor/js-yaml.js')) {
   check(['validate', 'sync'].includes(input.action), 'Invalid Argo action');
   check(['prod', 'dr'].includes(input.environment), 'Select target-environment prod or dr');
-  check(/^[a-f0-9]{40}$/.test(input.revision), 'Provide the exact approved gitops-commit SHA');
+  check((input.action === 'validate' && !input.revision) || /^[a-f0-9]{40}$/.test(input.revision),
+    'Invalid GitOps SHA; leave preflight input empty or supply a full SHA, and use the resolved SHA for sync');
   const enabled = String(input.enabled ?? 'true');
   check(['true', 'false'].includes(enabled), 'sync-argocd must be true or false');
   if (enabled === 'false') return input.action === 'validate' ? 'gitops-only-validated' : 'gitops-updated';

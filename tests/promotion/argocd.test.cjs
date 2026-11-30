@@ -33,12 +33,13 @@ module.exports=(async()=>{
     const status = await deploy(noApi, {enabled:'false',action,environment:'prod',revision:'a'.repeat(40)}, async()=>{}, ()=>0);
     assert.equal(status,action==='validate'?'gitops-only-validated':'gitops-updated');
   }
+  assert.equal(await deploy(noApi,{enabled:'false',action:'validate',environment:'prod',revision:''},async()=>{},()=>0),'gitops-only-validated');
   await assert.rejects(deploy(noApi,{enabled:'invalid',action:'sync',environment:'prod',revision:'a'.repeat(40)},async()=>{},()=>0),/true or false/);
-  await assert.rejects(deploy(noApi,{enabled:'false',action:'sync',environment:'prod',revision:''},async()=>{},()=>0),/approved gitops/);
+  await assert.rejects(deploy(noApi,{enabled:'false',action:'sync',environment:'prod',revision:''},async()=>{},()=>0),/Invalid GitOps SHA/);
 
   for(const environment of ['prod','dr']) {
     const f=fixture(environment);
-    assert.equal(await f.run({action:'validate'}),'validated');assert.equal(f.patches.length,0);
+    assert.equal(await f.run({action:'validate',revision:''}),'validated');assert.equal(f.patches.length,0);
     assert.equal(await f.run(),'synced-healthy');
     assert.deepEqual(f.patches.map(p=>p.name),[environment+'-root',environment+'-acl-service']);
     assert.equal(f.patches[0].body.operation.sync.revision,'a'.repeat(40));
@@ -51,7 +52,7 @@ module.exports=(async()=>{
     if(options.wrongImage)assert.equal(f.patches.length,1);
   }
   const missing=fixture('prod');await assert.rejects(missing.run({namespace:''}),/Provide argo/);
-  await assert.rejects(missing.run({revision:''}),/approved gitops/);
+  await assert.rejects(missing.run({revision:''}),/Invalid GitOps SHA/);
   const wrongRoot=fixture('prod');wrongRoot.docs['prod-root'].spec.source.helm.valueFiles=['dr-backend.yaml'];
   await assert.rejects(wrongRoot.run(),/does not load/);assert.equal(wrongRoot.patches.length,0);
   const sharedRoot=fixture('prod');sharedRoot.docs['prod-root'].spec.source.helm.valueFiles.push('dr-backend.yaml');
