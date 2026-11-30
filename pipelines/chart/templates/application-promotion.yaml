@@ -26,7 +26,11 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 data:
   promotion.json: |
-    {{ dict "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+    {{ dict "initialValues" $settings.initialValues "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+  backend-dispatch.js: |
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
+  promotion-argocd.js: |
+{{ $root.Files.Get "files/promotion-argocd.js" | indent 4 }}
   application-promotion.js: |
 {{ $root.Files.Get "files/application-promotion.js" | indent 4 }}
 {{- range $phase := list "read-release-manifest" "get-approved-artifacts" "verify-image" "update-gitops" }}
@@ -39,6 +43,10 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 spec:
   params:
+{{- if $git }}
+    - {name: target-environment, type: string, default: prod, description: "prod or dr; only the selected environment is updated"}
+    - {name: initial-values, type: string, default: "", description: "Reviewed full target Helm values YAML; used only if the target file is missing"}
+{{- end }}
 {{- if eq $phase "read-release-manifest" }}
     - {name: services, type: string, default: {{ join "," $names | quote }}}
     - {name: gitops-commit, type: string, default: ""}
@@ -60,6 +68,7 @@ spec:
     - name: base-commit
     - name: services
     - name: images
+    - name: applications
 {{- else if eq $phase "update-gitops" }}
     - name: gitops-commit
 {{- else }}
@@ -89,6 +98,8 @@ spec:
       - {name: HOME, value: /work/home}
       - {name: SCOPE, value: {{ $scope | quote }}}
 {{- if $git }}
+      - {name: INITIAL_VALUES, value: $(params.initial-values)}
+      - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
       - {name: GITOPS_URL, value: {{ $root.Values.applicationPromotion.gitops.repository | quote }}}
       - {name: GITOPS_BRANCH, value: {{ $root.Values.applicationPromotion.gitops.revision | quote }}}
       - {name: SOURCE_FILE, value: {{ $settings.sourceFile | quote }}}
@@ -204,18 +215,35 @@ metadata:
     app.kubernetes.io/part-of: application-promotion
     app.kubernetes.io/component: {{ $scope }}
 spec:
-  description: Read preproduction versions, resolve and verify images, then update production/DR GitOps in separate Tasks; no builds, PVCs or Argo CD sync.
+  description: Verify approved preproduction images, initialize a missing target from reviewed values, update only PROD or manually selected DR, then sync Argo CD and wait for health.
   params:
+    - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
+    - {name: initial-values, type: string, default: "", description: "Full target values YAML for first-run initialization only; no credentials"}
+    - {name: argo-namespace, type: string, default: "", description: "Namespace containing the existing Argo root and child Applications"}
+    - {name: argo-root-application, type: string, default: "", description: "Existing Git-backed root Application loading the selected target values file"}
     - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
     - {name: gitops-commit, type: string, default: "", description: "Approved full GitOps SHA; empty snapshots the configured branch at start"}
   results:
+    - {name: deployment-status, value: $(tasks.argocd-sync.results.deployment-status)}
     - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
     - {name: services, value: $(tasks.read-release-manifest.results.services)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
+    - name: validate-deployment
+      taskRef: {name: {{ $scope }}-promotion-argocd}
+      params:
+        - {name: action, value: validate}
+        - {name: gitops-commit, value: $(params.gitops-commit)}
+        - {name: services, value: $(params.services)}
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: argo-namespace, value: $(params.argo-namespace)}
+        - {name: argo-root-application, value: $(params.argo-root-application)}
     - name: read-release-manifest
+      runAfter: [validate-deployment]
       taskRef: {name: {{ $scope }}-promotion-read-release-manifest}
       params:
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: initial-values, value: $(params.initial-values)}
         - {name: services, value: $(params.services)}
         - {name: gitops-commit, value: $(params.gitops-commit)}
     - name: get-approved-artifacts
@@ -233,11 +261,24 @@ spec:
       runAfter: [verify-image]
       taskRef: {name: {{ $scope }}-promotion-update-gitops}
       params:
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: initial-values, value: $(params.initial-values)}
         - {name: services, value: $(tasks.read-release-manifest.results.services)}
         - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
         - {name: base-commit, value: $(tasks.read-release-manifest.results.base-commit)}
         - {name: images, value: $(tasks.read-release-manifest.results.images)}
         - {name: digests, value: $(tasks.get-approved-artifacts.results.digests)}
         - {name: verified-digests, value: $(tasks.verify-image.results.digests)}
+    - name: argocd-sync
+      runAfter: [update-gitops]
+      taskRef: {name: {{ $scope }}-promotion-argocd}
+      params:
+        - {name: action, value: sync}
+        - {name: images, value: $(tasks.read-release-manifest.results.images)}
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: argo-namespace, value: $(params.argo-namespace)}
+        - {name: argo-root-application, value: $(params.argo-root-application)}
+        - {name: applications, value: $(tasks.read-release-manifest.results.applications)}
+        - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
 {{- end }}
 {{- end }}

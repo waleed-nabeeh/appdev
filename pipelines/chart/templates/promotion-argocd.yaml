@@ -1,0 +1,75 @@
+{{- if .Values.applicationPromotion.enabled }}
+{{- range $scope := list "backend" "frontend" }}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-promotion-argocd
+  namespace: {{ $.Release.Namespace }}
+spec:
+  params:
+    - {name: action, type: string}
+    - {name: target-environment, type: string}
+    - {name: argo-namespace, type: string}
+    - {name: argo-root-application, type: string}
+    - {name: images, type: string, default: ""}
+    - {name: services, type: string, default: all}
+    - {name: applications, type: string, default: ""}
+    - {name: gitops-commit, type: string, default: ""}
+  results:
+    - name: deployment-status
+  volumes:
+    - name: config
+      projected:
+        sources:
+          - configMap: {name: {{ $scope }}-promotion-code}
+          - configMap: {name: gitops-yaml-code}
+  steps:
+    - name: argocd
+      image: {{ $.Values.images.nodejs24 | quote }}
+      volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+      env:
+        - {name: IMAGES, value: $(params.images)}
+        - {name: SERVICES, value: $(params.services)}
+        - {name: RUN_ID, value: $(context.taskRun.uid)}
+        - {name: ACTION, value: $(params.action)}
+        - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
+        - {name: ARGO_NAMESPACE, value: $(params.argo-namespace)}
+        - {name: ARGO_ROOT, value: $(params.argo-root-application)}
+        - {name: APPLICATIONS, value: $(params.applications)}
+        - {name: GITOPS_COMMIT, value: $(params.gitops-commit)}
+        - {name: GITOPS_URL, value: {{ $.Values.applicationPromotion.gitops.repository | quote }}}
+        - {name: GITOPS_BRANCH, value: {{ $.Values.applicationPromotion.gitops.revision | quote }}}
+      command: [node]
+      args: [/config/promotion-argocd.js]
+{{- end }}
+{{- range $index, $permission := .Values.applicationPromotion.argo.permissions }}
+{{- if not $permission.applications }}{{ fail "Argo promotion permissions must list explicit Application names" }}{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Release.Name }}-promotion-{{ $index }}
+  namespace: {{ required "Argo permission namespace is required" $permission.namespace }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: {{ $permission.applications | toJson }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-promotion-{{ $index }}
+  namespace: {{ $permission.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Values.serviceAccount.name }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-promotion-{{ $index }}
+{{- end }}
+{{- end }}

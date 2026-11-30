@@ -11,9 +11,9 @@ if git diff --cached --quiet; then
     git diff --quiet HEAD FETCH_HEAD -- "$filename" || { echo "Concurrent change to $filename; review before retrying." >&2; exit 1; }
   done < /work/watched.txt
   git merge --ff-only FETCH_HEAD
-  echo 'Production and DR already contain the selected image references; no Git commit needed.'
+  echo 'Selected target already contains the selected image references; no Git commit needed.'
 else
-  git commit -m "Promote $SCOPE images to production and DR [skip ci]" \
+  git commit -m "Promote $SCOPE images to ${TARGET_ENVIRONMENT:-production and DR} [skip ci]" \
     -m "Source GitOps commit: $(cat /work/source-commit)"
   pushed=false
   for attempt in 1 2 3; do

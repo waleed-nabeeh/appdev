@@ -1,63 +1,6 @@
-# Copy approved preproduction images to production and DR GitOps
+# Production and manually selected DR promotion
 
-This first version updates Git only, as agreed. The Helm-managed promotion
-Pipelines use the existing Quay repositories and tags, verify signatures, and
-update selected image references in both production and DR files. They do not
-build, mirror, retag, publish Helm charts, or invoke Argo CD sync. uvisa-versioning
-integration remains separate work.
-
-Use the same single configuration as the working builds:
-`customer-transfer/application-build/values.yaml`. It enables
-`applicationPromotion.enabled`. The older generic `application-promotion` is
-preserved; use the scope-specific Pipelines below for this workflow.
-
-| Pipeline | Source in RedHat_HelmCharts/dev | Target files in the same branch |
-| --- | --- | --- |
-| `application-backend-promotion` | `app-chart/backend.yaml` | `app-chart/prod-backend.yaml`, `app-chart/dr-backend.yaml` |
-| `application-frontend-promotion` | `app-chart/frontend.yaml` | `app-chart/prod-frontend.yaml`, `app-chart/dr-frontend.yaml` |
-
-## Names and file preparation
-
-The current agreement is to keep **the same application names in all three files**.
-For example, the source and both backend targets contain `pre-acl-service`; the
-frontend files contain `pre-admin-portal`, `pre-applicant-portal` and
-`pre-operational-portal`. No names are rewritten. The configurable target prefixes
-default to `pre-` for this test; do not switch them to `prod-`/`dr-` unless the
-destination definitions have been prepared with those names.
-
-The target files must already contain the selected applications, with
-`autoSync: false`. Missing files or applications fail before any Git commit.
-Promotion changes only `overrideValues.image.repository` and `.tag`.
-Namespaces, projects, routes, Secrets, chart versions, application names and
-unselected services are retained. Source YAML is never edited.
-
-For an initial Git-copy-only test where the target files do not yet exist, you
-can seed them from the sources **in your writable RedHat_HelmCharts checkout**:
-
-```bash
-git switch dev
-cp -n app-chart/backend.yaml app-chart/prod-backend.yaml
-cp -n app-chart/backend.yaml app-chart/dr-backend.yaml
-cp -n app-chart/frontend.yaml app-chart/prod-frontend.yaml
-cp -n app-chart/frontend.yaml app-chart/dr-frontend.yaml
-git add app-chart/prod-backend.yaml app-chart/dr-backend.yaml \
-  app-chart/prod-frontend.yaml app-chart/dr-frontend.yaml
-git commit -m 'Prepare same-name promotion test values'
-git push origin dev
-```
-
-Skip those commands if the target files already contain approved environment
-settings. A source copy keeps preproduction settings and is only a Git-copy test,
-not a configured production/DR deployment. Identical tags produce a successful
-no-change result; use a later signed preproduction build to see an actual update.
-Keep these test files out of live deployment roots. Before deployment, distinct
-environment configuration and unique Application identities within each Argo CD
-namespace must be established. Keeping identical names in separate YAML files
-does not create separate Applications in one Argo CD namespace.
-
-## Install and run
-
-From appdev:
+Install through the existing Helm release and customer values:
 
 ```bash
 git pull --ff-only origin develop
@@ -66,104 +9,157 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f customer-transfer/application-build/values.yaml
 ```
 
-In OpenShift project **devops**, open **Pipelines → Pipelines** and start either
-**application-backend-promotion** or **application-frontend-promotion**.
+This installs the pipelines, code and configured namespace-scoped Argo RBAC. It
+does not start a promotion, create production workloads or create Argo roots.
+Actual promotion starts from the OpenShift console after entering the inputs below.
 
-| Input | Meaning |
-| --- | --- |
-| `services` | Comma-separated pipeline service names, such as `acl-service,core-service`; defaults list all 14 enabled backends or three portals. `all` is also accepted. |
-| `gitops-commit` | Optional full SHA of the approved GitOps source snapshot on `dev`. Empty snapshots branch HEAD at start. This is a GitOps commit, not an application source commit. |
+## Destination files
 
-For a controlled test, select just `acl-service` or `admin-portal`. The run
-requires no workspace/PVC input. Use the existing `pipeline` service account.
-`git-credentials` must read/write RedHat_HelmCharts/dev; `registry-auth` must read
-the selected Quay images and signatures. Existing RHTAS identity, issuer, TUF,
-client endpoints and mirrored images are reused.
+All files remain in **RedHat_HelmCharts, branch dev, directory app-chart/**.
 
-CLI examples start ACL and admin-portal independently:
+| Pipeline | Source | PROD destination | Manual DR destination |
+| --- | --- | --- | --- |
+| application-backend-promotion | backend.yaml | prod-backend.yaml | dr-backend.yaml |
+| application-frontend-promotion | frontend.yaml | prod-frontend.yaml | dr-frontend.yaml |
+
+Production is the default `target-environment`. DR is updated and synchronized
+only by explicitly starting a promotion with `target-environment=dr`. A run never
+updates both environments. Backend and frontend remain separate runs.
+Customer target Application prefixes are `prod-` and `dr-`; preprod remains `pre-`.
+Existing target files need the corresponding names. They are never renamed or
+silently overwritten. Configure Helm target prefixes if approved existing names
+are different; Applications sharing an Argo namespace must have unique names.
+
+## First run: create a missing file once
+
+Supply the complete reviewed target Helm values YAML through the `initial-values`
+pipeline input. It must contain `argocd-applications.applications` and every enabled
+service for that scope, with the target prefix, destination namespace and
+`autoSync: false`. Fill actual cluster destinations, AppProjects, routes, chart
+versions, resources and Secret **references** for the selected environment. Do
+not paste passwords, private keys or Secret data into pipeline parameters.
+
+If the file is absent, the pipeline initializes it from these values, inserts the
+selected verified preprod image references, and commits it after verification.
+If it already exists, `initial-values` is ignored and only selected image fields
+are updated. A missing target without initial values fails without a Git commit.
+A PROD run creates only its scope's PROD file; the first explicitly started DR
+run creates its DR file. The preprod source file is never changed.
+
+Alternatively, supply the same reviewed YAML at Helm installation time:
 
 ```bash
-oc create -f customer-transfer/application-promotion/backend-pipelinerun.yaml
-oc create -f customer-transfer/application-promotion/frontend-pipelinerun.yaml
-oc -n devops get pipelineruns -l app.kubernetes.io/part-of=application-promotion
+helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+  -f customer-transfer/application-build/values.yaml \
+  --set-file applicationPromotion.backend.initialValues.prod=/path/to/reviewed-prod-backend.yaml \
+  --set-file applicationPromotion.frontend.initialValues.prod=/path/to/reviewed-prod-frontend.yaml \
+  --set-file applicationPromotion.backend.initialValues.dr=/path/to/reviewed-dr-backend.yaml \
+  --set-file applicationPromotion.frontend.initialValues.dr=/path/to/reviewed-dr-frontend.yaml
 ```
 
-Add a `gitops-commit` parameter to either example to pin a reviewed GitOps SHA.
-Starting this run is not an implementation of a business approval workflow;
-approve the source snapshot through the customer's process before promoting it.
+The four seed documents are configuration, not secrets, and are held in
+Helm/ConfigMaps. Their contents are not deployment-ready merely because they can
+be rendered: do not copy preprod namespaces, routes or appsettings into PROD.
 
-## What the run does
+## Argo configuration and least-privilege access
 
-The OpenShift graph now contains four separate Tasks, matching the application
-promotion stages in the design:
+Before the Helm install, populate `applicationPromotion.argo.permissions` in
+customer values with the existing Argo namespace and explicit root/child names.
+For example (replace with the actual namespace and complete Application lists):
+
+```yaml
+applicationPromotion:
+  argo:
+    permissions:
+      - namespace: actual-argo-namespace
+        applications:
+          - actual-prod-backend-root
+          - prod-acl-service
+          # Add every other permitted PROD backend/portal and root.
+          # Add DR roots/children here or in a separate namespace entry.
+```
+
+Helm creates get/patch access only for those names and binds it to the pipeline
+ServiceAccount. Empty permissions grant no new Argo access; external existing
+RBAC may already provide it. The installer must be authorized to grant these
+permissions in the listed namespace. Runtime inputs cannot grant themselves RBAC.
+
+Each existing root must be a single-source, Git-backed Helm Application tracking
+the configured repository and dev branch, and load the selected target file via
+`spec.source.helm.valueFiles`. For a root with `source.path: app-chart`, use
+`valueFiles: [prod-backend.yaml]` (or the other corresponding file). PROD and DR
+must use isolated roots; a root loading both environments is rejected. Automatic
+sync must be disabled on the root and selected children. Child Applications must
+be in the input Argo namespace. Multi-source/plugin roots are not supported by
+this initial implementation. No changes to Argo controller configuration occur.
+
+## Runtime inputs
+
+| Input | Required value |
+| --- | --- |
+| target-environment | prod (default), or explicitly dr for manual DR |
+| services | Allowed service CSV or all; begin with acl-service/admin-portal |
+| gitops-commit | Exact approved 40-character GitOps source SHA; required by preflight |
+| argo-namespace | Namespace containing the root and selected child Applications |
+| argo-root-application | Existing root that loads the selected destination values file |
+| initial-values | Complete reviewed YAML, only required when the target is missing and no Helm seed is configured |
+
+Use ServiceAccount `pipeline`; no workspace/PVC inputs are required. Git and
+registry credentials are the existing Vault/ESO-synchronized Secrets. Starting
+this run is an authorized deployment action, not a business approval workflow.
+The included PipelineRun YAML files contain explicit placeholders and must be
+filled before `oc create`; they are not immediately runnable production defaults.
+
+## Execution
 
 ```text
-read-release-manifest → get-approved-artifacts → verify-image → update-gitops
+validate-deployment
+  -> read-release-manifest
+  -> get-approved-artifacts
+  -> verify-image
+  -> update-gitops
+  -> argocd-sync
 ```
 
-| Graph Task | Task resource | Behavior |
-| --- | --- | --- |
-| `read-release-manifest` | `<scope>-promotion-read-release-manifest` | Snapshot the approved preprod GitOps revision, validate selection/targets, and emit the selected service versions. For this first test the source is the existing backend/frontend YAML, not a separate release manifest file. |
-| `get-approved-artifacts` | `<scope>-promotion-get-approved-artifacts` | Resolve the selected Quay tags to digests. |
-| `verify-image` | `<scope>-promotion-verify-image` | Verify every selected digest with existing RHTAS trust and signing identity. Any failure blocks GitOps. |
-| `update-gitops` | `<scope>-promotion-update-gitops` | Re-read the pinned source, reject intervening source/target changes, recheck tags, and push both target-file updates together. |
+Preflight validates inputs, root repository/branch/value-file mapping, isolation,
+and get/patch permissions before any Git changes. The read step snapshots the
+approved preprod GitOps values, not a V1.3 release manifest. Selected image tags
+are resolved to digests and verified using RHTAS. A fresh checkout rejects
+concurrent source/selected-target changes, rechecks tags, and updates the selected
+file only. Unrelated environment changes do not block the selected environment.
 
-Each Task runs in its own Pod with its own `emptyDir`. Small, bounded Task results
-pass selected versions and digests between Tasks; no checkout, credential HOME or
-PVC is shared across Pods. The final Task makes a fresh checkout rather than
-relying on another Task's local files. The verifier returns the exact digest list
-it verified, and the updater checks that it matches the artifact lookup result.
-This keeps failed or mismatched verification from publishing GitOps changes.
+Argo sync first synchronizes the root at the resulting Git commit, then the
+selected children at their own configured chart revisions. It checks child image
+repositories/tags against promoted results. Sync requests use resourceVersion
+checks, refuse active operations, and do not request pruning or force. Root synchronization wait is bounded to 15 minutes; selected-child wait to 30
+minutes. The root must finish this Task's operation and be Synced at the Git
+commit before children start. Root health is not awaited first because an
+app-of-apps health check can depend on its children. Selected children must finish
+this Task's operation and be Synced and Healthy.
+Argo sync failure fails the pipeline, but the Git commit remains: inspect before
+retrying. There is no automatic rollback and no automatic DR deployment.
 
-`argocd-sync` is still outside this agreed Git-only test. The split does not add
-approval automation, Foundation chart promotion, CDN invalidation or uvisa
-versioning integration.
+Promotion preserves RC image versions and contents; stable production release
+metadata/tags and Foundation orchestration are separate work. Chart deployment
+still uses image tags, so Quay tag immutability remains required.
 
-There is no separate dispatcher or build run and no PVC. A same-file concurrent
-change, or source change during a rejected push/retry, fails rather than
-overwriting it. Unrelated changes, including a parallel promotion of the other
-scope, can be rebased safely. Backend and frontend are independent runs/commits;
-all four destination files are not one combined transaction.
+## Verification
 
-The result `source-commit` records the GitOps source snapshot; `gitops-commit`
-records the resulting branch commit. If both targets already match, no commit is
-created. Signature verification establishes signing identity, not release
-approval or proof of healthy preproduction deployment.
-
-The existing application chart deploys `repository:tag`. Use immutable Quay tags:
-the recheck detects movement during verification, but cannot prevent someone from
-overwriting a tag after promotion. Storing digests in an approved release manifest
-and adding digest-aware chart deployment are future work. The pipeline rejects
-nonempty digest overrides rather than silently changing their meaning.
-
-## Verify the Git-only result
+Confirm the selected file's Git diff and unchanged other-environment/source files.
+Inspect `deployment-status=synced-healthy`, Argo operation logs, deployed image
+identity and application connectivity. Application health is not a substitute for
+functional testing by the application owner.
 
 ```bash
-oc -n devops get pipelineruns --sort-by=.metadata.creationTimestamp
-read -r -p 'Promotion PipelineRun name: ' RUN
-oc -n devops logs -l "tekton.dev/pipelineRun=$RUN" \
-  --all-containers=true --tail=200 --prefix=true
-oc -n devops get pipelinerun "$RUN" \
-  -o jsonpath='{range .status.results[*]}{.name}={.value}{"\n"}{end}'
-```
-
-Review the resulting commit in RedHat_HelmCharts/dev. Only selected image fields
-in the two scope-specific target files should change. YAML comments/formatting
-can normalize; tests compare semantic values. GitOps success is not a deployment
-or rollout-health check. Review actual Argo CD root/child sync settings before
-connecting these files to a live deployment.
-
-Local checks:
-
-```bash
+helm lint pipelines/chart -f customer-transfer/application-build/values.yaml
 ruby tests/promotion/validate.rb
 node tests/promotion/promotion.test.cjs
+node tests/promotion/argocd.test.cjs
 git diff --check
 ```
 
-Where Node CLI is unavailable, the JavaScript tests can be executed in V8 with
-mocked filesystem reads. Local checks do not perform customer Git/registry writes,
-RHTAS verification, Argo CD sync, or production/DR deployment.
-
-References: [RHTAS administration](https://docs.redhat.com/en/documentation/red_hat_trusted_artifact_signer/1/html-single/administration_guide/index),
-[Argo CD automatic sync](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
+Tests cover isolated targets, first-run initialization/no overwrite, version
+preservation, Git races, Argo mapping/RBAC failures, failed/time-out sync, correct
+parent versus child revisions, and health gating. Local tests mock Argo and do not
+prove customer API/Operator compatibility or a live deployment. Confirm the
+installed Application CRD and Argo root structure before the first live run.

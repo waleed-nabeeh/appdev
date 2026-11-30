@@ -18,24 +18,25 @@ docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }
   pipeline = find.call('Pipeline', "application-#{scope}-promotion")['spec']
-  phases = %w[read-release-manifest get-approved-artifacts verify-image update-gitops]
-  definitions = phases.to_h { |phase| [phase, find.call('Task', "#{scope}-promotion-#{phase}")['spec']] }
+  phases = %w[validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
+  definitions = phases.to_h { |phase| [phase, find.call('Task', "#{scope}-promotion-#{%w[validate-deployment argocd-sync].include?(phase) ? 'argocd' : phase}")['spec']] }
   config = JSON.parse(find.call('ConfigMap', "#{scope}-promotion-code")['data']['promotion.json'])
   check(config['catalog'].size == (scope == 'backend' ? 14 : 3), 'Promotion catalog must match current build allowlist')
   check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
-  check(config['targets'].all? { |t| t['applicationPrefix'] == config['sourcePrefix'] }, 'Current test must preserve application names')
+  check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'PROD and DR must have distinct Application identities')
   check(pipeline['params'].find { |p| p['name'] == 'services' }['default'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing UI defaults')
+  check(pipeline['params'].find { |p| p['name'] == 'target-environment' }['default'] == 'prod', 'Production must be the default; DR explicitly selected')
   check(pipeline.fetch('workspaces', []).empty?, 'No manual workspace inputs for promotion')
   check(pipeline['tasks'].map { |t| t['name'] } == phases, 'Design stages must be separate graph Tasks')
   phases.each_cons(2) { |a,b| check(pipeline['tasks'].find { |t| t['name'] == b }['runAfter'] == [a], 'Verification must block later Tasks') }
   verifier = definitions.fetch('verify-image')
-  check(verifier.to_json.include?('$repository@$digest') && !pipeline.to_json.include?('argocd-sync'), 'Verify the resolved digest; no automatic Argo sync')
+  check(verifier.to_json.include?('$repository@$digest') && pipeline.to_json.include?('argocd-sync'), 'Verify resolved digests and include controlled Argo sync')
   check(verifier['steps'].find { |s| s['name'] == 'verify-images' }['env'].any? { |e| e['name'] == 'HOME' && e['value'] == '/tmp/promotion-rhtas-home' }, 'Verifier needs its own writable HOME')
   check(definitions.fetch('read-release-manifest').to_json.include?('git show') && definitions.fetch('update-gitops').to_json.include?('Concurrent change'), 'Pin approved source and reject intervening file changes')
   pipeline['tasks'].each do |t|
     task = definitions.fetch(t['name'])
-    check(t.dig('taskRef', 'name') == "#{scope}-promotion-#{t['name']}", 'Wrong promotion Task')
+    check(t.dig('taskRef', 'name') == "#{scope}-promotion-#{%w[validate-deployment argocd-sync].include?(t['name']) ? 'argocd' : t['name']}", 'Wrong promotion Task')
     check(t['params'].all? { |p| task['params'].any? { |declared| declared['name'] == p['name'] } }, 'Unknown Task parameter')
     check(task['params'].reject { |p| p.key?('default') }.all? { |p| t['params'].any? { |v| v['name'] == p['name'] } }, 'Missing artifact input')
     check(task.fetch('workspaces', []).empty? && task['volumes'].none? { |v| v['persistentVolumeClaim'] }, 'Promotion must use no PVC')
@@ -55,7 +56,7 @@ docs = YAML.load_stream(run(*command)).compact
   end
   update = definitions.fetch('update-gitops')
   check(update['steps'].map { |s| s['name'] } == %w[read-preproduction plan-promotion recheck-tags update-gitops push-production-and-dr], 'Recheck tags before writing targets')
-  check(pipeline['tasks'].last['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
+  check(pipeline['tasks'].find { |t| t['name'] == 'update-gitops' }['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
 end
 disabled = YAML.load_stream(run('helm', 'template', 'release-pipeline', 'pipelines/chart')).compact
 check(disabled.none? { |d| d['metadata']['name'].include?('-promotion-read-release-manifest') }, 'New promotion must default off outside customer values')
@@ -79,7 +80,7 @@ Dir.mktmpdir do |tmp|
   _, _, status = Open3.capture3(env.merge('TEST_DIGEST' => 'invalid'), 'sh', script)
   check(!status.success?, 'Invalid registry digest must block promotion')
 end
-puts 'Passed promotion Helm references, defaults, same-name targets, no-PVC flow, shell syntax and tag-race rejection'
+puts 'Passed promotion Helm references, PROD/DR identity separation, Argo stages, no-PVC flow and tag-race rejection'
 Dir.mktmpdir do |tmp|
   remote = File.join(tmp, 'remote.git')
   seed = File.join(tmp, 'seed')
@@ -97,13 +98,14 @@ Dir.mktmpdir do |tmp|
   %w[back front stale noop].each do |name|
     run('git', 'clone', '-b', 'dev', remote, File.join(tmp, name))
   end
-  push = lambda do |name, scope|
+  push = lambda do |name, scope, target = nil|
     work = File.join(tmp, 'work-' + name)
     FileUtils.mkdir_p(work)
     FileUtils.mkdir_p(File.join(work, 'results'))
     File.write(File.join(work, 'source-commit'), base)
-    File.write(File.join(work, 'targets.txt'), "prod-#{scope}.yaml\ndr-#{scope}.yaml\n")
-    File.write(File.join(work, 'watched.txt'), "#{scope}.yaml\nprod-#{scope}.yaml\ndr-#{scope}.yaml\n")
+    target_files = target ? ["#{target}-#{scope}.yaml"] : ["prod-#{scope}.yaml", "dr-#{scope}.yaml"]
+    File.write(File.join(work, 'targets.txt'), target_files.join("\n") + "\n")
+    File.write(File.join(work, 'watched.txt'), (["#{scope}.yaml"] + target_files).join("\n") + "\n")
     script = File.join(work, 'push.sh')
     code = File.read('pipelines/chart/files/promotion-push.sh').gsub('/work/repo', File.join(tmp, name))
       .gsub('/work/', work + '/').gsub('/tekton/results/', File.join(work, 'results') + '/')
@@ -126,6 +128,16 @@ Dir.mktmpdir do |tmp|
   success, = push.call('noop', 'backend')
   check(!success, 'A stale no-change promotion must not claim current targets match')
   check(run('git', '--git-dir', remote, 'show', 'dev:backend.yaml') == 'backend.yaml-old', 'Source was modified')
+  # Independent PROD and DR runs can update different files in the same scope.
+  %w[prodonly dronly].each { |name| run('git', 'clone', '-b', 'dev', remote, File.join(tmp, name)) }
+  File.write(File.join(tmp, 'prodonly/prod-backend.yaml'), 'production-only')
+  success, error = push.call('prodonly', 'backend', 'prod')
+  check(success, error)
+  check(run('git', '--git-dir', remote, 'show', 'dev:dr-backend.yaml') == 'backend-new', 'PROD run changed DR')
+  File.write(File.join(tmp, 'dronly/dr-backend.yaml'), 'manual-dr-only')
+  success, error = push.call('dronly', 'backend', 'dr')
+  check(success, error)
+  check(run('git', '--git-dir', remote, 'show', 'dev:prod-backend.yaml') == 'production-only', 'DR run changed PROD')
   # Pin an older approved source while retaining the latest target definitions.
   run('git', '-C', seed, 'pull', '--ff-only', 'origin', 'dev')
   File.write(File.join(seed, 'backend.yaml'), 'newer-preproduction-source')
@@ -144,7 +156,7 @@ Dir.mktmpdir do |tmp|
   _, err, status = Open3.capture3(env, 'sh', filename)
   check(status.success?, err)
   check(File.read(File.join(work, 'approved-source.yaml')) == 'backend.yaml-old', 'Promotion must read the pinned source revision')
-  check(File.read(File.join(work, 'repo/backend.yaml')) == 'newer-preproduction-source' && File.read(File.join(work, 'repo/prod-backend.yaml')) == 'backend-new', 'Historical source must not reset current target state')
+  check(File.read(File.join(work, 'repo/backend.yaml')) == 'newer-preproduction-source' && File.read(File.join(work, 'repo/prod-backend.yaml')) == 'production-only', 'Historical source must not reset current target state')
   check(File.read(File.join(results, 'source-commit')) == base && File.read(File.join(results, 'base-commit')).size == 40, 'Read Task must emit the pinned source and current base for the update Task')
   update_work = File.join(tmp, 'update-work')
   FileUtils.mkdir_p(update_work)
@@ -153,4 +165,4 @@ Dir.mktmpdir do |tmp|
     'EXPECTED_BASE' => base, 'PROD_FILE' => 'prod-backend.yaml', 'DR_FILE' => 'dr-backend.yaml'), 'sh', filename)
   check(!status.success? && error.include?('Concurrent change'), 'Fresh update Task must reject source/target changes since the read Task')
 end
-puts 'Passed real local Git promotion: paired target commit, parallel scope merge, approved source pinning and stale target/no-op rejection'
+puts 'Passed real local Git promotion: isolated PROD/manual DR, concurrent independent targets, source pinning and stale-target rejection'

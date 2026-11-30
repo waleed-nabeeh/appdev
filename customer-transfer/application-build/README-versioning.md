@@ -217,7 +217,7 @@ References: [Azure atomic branch updates](https://learn.microsoft.com/en-us/rest
 
 The existing scope-specific production/DR promotion pipelines consume approved
 preprod image versions unchanged. For example, `1.0.0-rc.3` remains
-`1.0.0-rc.3` in both target GitOps files; each service retains its own version.
+`1.0.0-rc.3` in the selected PROD or DR GitOps file; each service retains its own version.
 Promotion does not rebuild, reserve another version, strip the RC suffix, or
 retag images. Do not change `versioning.environment` to `prod`: the build
 versioning engine supports dev/test/preprod only.
@@ -230,6 +230,6 @@ A stable release label must not be fabricated by removing an RC suffix from an
 image reference: that would reference a tag the current pipeline never created.
 
 The promotion tests cover RC versions for one, two and all 14 backend/three
-frontend selections, distinct service versions, both destinations, unselected
+frontend selections, distinct service versions, isolated destinations, unselected
 image preservation, Task-result round trips, and retry stability. These are local
 tests, not live signature verification or production deployment evidence.

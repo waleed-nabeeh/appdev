@@ -36,6 +36,9 @@ pvcCleanup:
 
 applicationPromotion:
   enabled: false
+  argo:
+    # Grant only these Application names in each namespace; used by runtime inputs.
+    permissions: []
   gitops:
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
     revision: dev
@@ -46,10 +49,14 @@ applicationPromotion:
     - name: dr
       applicationPrefix: "pre-"
   backend:
+    # Optional reviewed YAML documents for creating a missing target file once.
+    initialValues: {prod: "", dr: ""}
     sourceFile: app-chart/backend.yaml
     prodFile: app-chart/prod-backend.yaml
     drFile: app-chart/dr-backend.yaml
   frontend:
+    # Optional reviewed YAML documents for creating a missing target file once.
+    initialValues: {prod: "", dr: ""}
     sourceFile: app-chart/frontend.yaml
     prodFile: app-chart/prod-frontend.yaml
     drFile: app-chart/dr-frontend.yaml

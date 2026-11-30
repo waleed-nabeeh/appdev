@@ -48,6 +48,14 @@ pvcCleanup:
   dryRun: false
 applicationPromotion:
   enabled: true
+  # Separate Application identities for the production and manual DR roots.
+  targets:
+    - {name: prod, applicationPrefix: "prod-"}
+    - {name: dr, applicationPrefix: "dr-"}
+  argo:
+    # Populate with the actual Argo namespace, root and child names before promotion.
+    # The runtime namespace/root inputs do not grant permissions by themselves.
+    permissions: []
 frontendPr:
   enabled: false
 backendBuild:

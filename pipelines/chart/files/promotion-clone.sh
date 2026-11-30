@@ -10,10 +10,16 @@ cd /work/repo
 if [ -z "$APPROVED_COMMIT" ]; then APPROVED_COMMIT=$(git rev-parse HEAD); fi
 [ "${#APPROVED_COMMIT}" -eq 40 ] && printf '%s' "$APPROVED_COMMIT" | grep -Eq '^[a-f0-9]{40}$' || { echo 'Expected full GitOps commit SHA' >&2; exit 1; }
 git merge-base --is-ancestor "$APPROVED_COMMIT" HEAD || { echo 'Approved commit is not on the configured GitOps branch' >&2; exit 1; }
+case "${TARGET_ENVIRONMENT:-both}" in
+  prod) target_files="$PROD_FILE" ;;
+  dr) target_files="$DR_FILE" ;;
+  both) target_files="${PROD_FILE:-} ${DR_FILE:-}" ;;
+  *) echo 'Select target-environment prod or dr' >&2; exit 1 ;;
+esac
 if [ -n "${EXPECTED_BASE:-}" ]; then
   [ "${#EXPECTED_BASE}" -eq 40 ] && printf '%s' "$EXPECTED_BASE" | grep -Eq '^[a-f0-9]{40}$' || { echo 'Invalid initial GitOps base' >&2; exit 1; }
   git merge-base --is-ancestor "$EXPECTED_BASE" HEAD || { echo 'GitOps branch history changed since approval was read' >&2; exit 1; }
-  for filename in "$SOURCE_FILE" "$PROD_FILE" "$DR_FILE"; do
+  for filename in "$SOURCE_FILE" $target_files; do
     git diff --quiet "$EXPECTED_BASE" HEAD -- "$filename" || { echo "Concurrent change to $filename since promotion started" >&2; exit 1; }
   done
 fi

@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const yaml = require('../../pipelines/chart/files/vendor/js-yaml.js');
-const {selectedServices, makePlan, promote, packImages, parseImages, resolvedRows} = require('../../pipelines/chart/files/application-promotion.js');
+const {targetConfig, selectedServices, makePlan, promote, packImages, parseImages, resolvedRows} = require('../../pipelines/chart/files/application-promotion.js');
 function check(ok, message) { if (!ok) throw Error(message); }
 function reject(fn) { let failed = false; try { fn(); } catch (_) { failed = true; } check(failed, 'Expected rejection'); }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -90,7 +90,18 @@ for (const scope of ['backend', 'frontend']) {
   wrong['argocd-applications'].applications[key].overrideValues.image.repository = registry + '/' + name;
   wrong['argocd-applications'].applications[key].overrideValues.image.tag = 'bad tag';
   reject(() => makePlan(wrong, targets, config, name));
-  reject(() => makePlan(source, targets, {...config, targets: [config.targets[0]]}, name));
+  for (const environment of ['prod', 'dr']) {
+    const singleConfig = targetConfig(config, environment);
+    const singleTargets = {[environment]: targets[environment]};
+    const plan = makePlan(source, singleTargets, singleConfig, name);
+    check(plan.entries[0].destinations.length === 1 && plan.entries[0].destinations[0].environment === environment,
+      'Promotion must target only the selected environment');
+    const output = promote(plan, source, singleTargets, singleConfig, {[name]: 'sha256:' + 'f'.repeat(64)});
+    check(Object.keys(output).join() === environment, 'Unselected environment must not be read or updated');
+  }
+  reject(() => targetConfig(config, 'both'));
+  reject(() => targetConfig(config, 'unknown'));
+  reject(() => makePlan(source, targets, {...config, targets: []}, name));
   reject(() => parseImages(name + '=tag,' + name + '=tag', config));
   reject(() => parseImages(name + '=bad tag', config));
   reject(() => parseImages('unknown=tag', config));
@@ -103,7 +114,7 @@ for (const scope of ['backend', 'frontend']) {
     ...config.targets.map(t => ['/work/repo/' + t.file, yaml.dump(targets[t.name])])]);
   const execute = (files, env) => {
     const req = moduleName => {
-      if (moduleName === 'node:fs') return {realpathSync: p => p,
+      if (moduleName === 'node:fs') return {realpathSync: p => p, existsSync: p => Object.hasOwn(files, p),
         readFileSync: p => { check(Object.hasOwn(files, p), 'Unexpected file read: ' + p); return files[p]; },
         writeFileSync: (p, data) => { files[p] = data; }};
       if (moduleName === 'node:path') return require('node:path');
@@ -114,6 +125,23 @@ for (const scope of ['backend', 'frontend']) {
     new Function('module', 'require', 'process', 'console', fs.readFileSync('pipelines/chart/files/application-promotion.js', 'utf8'))
       (mod, req, {env}, {log() {}});
   };
+  // Initialize only the requested environment, only when absent.
+  const bootstrap = initial();
+  const prodPath = '/work/repo/' + config.targets[0].file;
+  const drPath = '/work/repo/' + config.targets[1].file;
+  delete bootstrap[prodPath];
+  delete bootstrap[drPath];
+  execute(bootstrap, {ACTION: 'plan', TARGET_ENVIRONMENT: 'prod', SERVICES: name, INITIAL_VALUES: yaml.dump(targets.prod), EMIT_PLAN_RESULTS: 'true'});
+  check(bootstrap[prodPath] && !bootstrap[drPath], 'Production bootstrap must not create or read DR');
+  check(bootstrap['/work/targets.txt'] === config.targets[0].file + '\n', 'Only PROD may be staged');
+  const seeded = bootstrap[prodPath];
+  execute(bootstrap, {ACTION: 'plan', TARGET_ENVIRONMENT: 'prod', SERVICES: name, INITIAL_VALUES: 'invalid'});
+  check(bootstrap[prodPath] === seeded, 'Existing target configuration must never be reseeded');
+  const absent = initial(); delete absent[prodPath];
+  reject(() => execute(absent, {ACTION:'plan', TARGET_ENVIRONMENT:'prod', SERVICES:name}));
+  const drOnly = initial(); delete drOnly[prodPath];
+  execute(drOnly, {ACTION:'plan', TARGET_ENVIRONMENT:'dr', SERVICES:name});
+  check(drOnly['/work/targets.txt'] === config.targets[1].file + '\n', 'Manual DR must not depend on PROD');
   const manifestFiles = initial();
   execute(manifestFiles, {ACTION: 'plan', SERVICES: catalog.slice(0, 2).map(s => s.name).join(','), EMIT_PLAN_RESULTS: 'true'});
   const images = manifestFiles['/tekton/results/images'];
