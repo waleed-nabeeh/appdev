@@ -10,6 +10,7 @@ metadata:
 spec:
   params:
     - {name: sync-argocd, type: string}
+    - {name: services, type: string}
   volumes:
     - {name: work, emptyDir: {}}
     - name: git-credentials
@@ -69,5 +70,15 @@ spec:
             git push origin "HEAD:refs/heads/$branch"
           fi
         done
+    - name: build-missing-preprod-images
+      image: {{ $.Values.images.nodejs24 | quote }}
+      env:
+        - {name: ACTION, value: build-missing}
+        - {name: SERVICES, value: $(params.services)}
+        - {name: NAMESPACE, value: $(context.taskRun.namespace)}
+        - {name: TASK_UID, value: $(context.taskRun.uid)}
+        - {name: SCOPE, value: {{ $scope | quote }}}
+        - {name: BUILD_SERVICE_ACCOUNT, value: {{ $.Values.serviceAccount.name | quote }}}
+      command: [node, /config/prepare-application-values.js]
 {{- end }}
 {{- end }}

@@ -45,3 +45,30 @@ for(const scope of ['backend','frontend']) {
   for(const name of selected)assert.equal(promoted.prod['argocd-applications'].applications['prod-'+name].overrideValues.image.tag,tag);
   assert.throws(()=>promote(plan,updated,targets,prodConfig,{}),/Missing verified/);
 }
+module.exports=(async()=>{
+  const {buildMissing}=require('../../pipelines/chart/files/prepare-application-values.js');
+  const config={catalog:[{name:'payment-service'},{name:'acl-service'}],sourcePrefix:'pre-'};
+  const document={'argocd-applications':{applications:{'pre-payment-service':{overrideValues:{image:{tag:'initial'}}},'pre-acl-service':{overrideValues:{image:{tag:'1.0.0-rc.2'}}}}}};
+  const input={scope:'backend',namespace:'devops',uid:'12345678-1234-1234-1234-123456789abc',serviceAccount:'pipeline',services:'all'};
+  const child='backend-build-fanout-abcd';
+  for(const failed of [false,true]) {
+    const calls=[];let created;
+    const api=async(method,path,body)=>{
+      calls.push({method,path,body});
+      if(method==='POST'){created=copy(body);return created;}
+      if(path.endsWith('/'+child))return {spec:{pipelineRef:{name:'application-backend-build-fanout'}},status:{conditions:[{type:'Succeeded',status:failed?'False':'True'}]}};
+      return {...created,status:{conditions:[{type:'Succeeded',status:'True'}],results:[{name:'build-pipeline-run',value:child}]}};
+    };
+    if(failed)await assert.rejects(buildMissing(api,document,config,input,async()=>{},()=>0),/build failed/);
+    else assert.deepEqual(await buildMissing(api,document,config,input,async()=>{},()=>0),['payment-service']);
+    assert.equal(calls[0].body.spec.params[0].value,'payment-service','Only placeholder services may be rebuilt');
+    assert.equal(calls[0].body.spec.pipelineRef.name,'application-backend-build','Reuse the supported build launcher');
+    assert(calls.some(c=>c.path.endsWith('/'+child)),'Launcher success alone must not pass preparation');
+  }
+  assert.deepEqual(await buildMissing(()=>{throw Error('No API call expected');},document,config,{...input,services:'acl-service'},async()=>{},()=>0),[]);
+  const running=async(method,path,body)=>method==='POST'?copy(body):{};
+  let clock=0;
+  await assert.rejects(buildMissing(running,document,config,input,async ms=>{clock+=ms;},()=>clock),/still running/);
+  const conflict=async(method)=>{if(method==='POST'){const e=Error('exists');e.status=409;throw e;}return {};};
+  await assert.rejects(buildMissing(conflict,document,config,input,async()=>{},()=>0),/different inputs/);
+})();

@@ -13,12 +13,18 @@ Preprod and PROD files must already exist. Preprod definitions are committed fir
 then PROD in a separate Git commit. A later failure does not undo preparation.
 Concurrent edits fail rather than overwrite. Re-running unchanged preparation is
 a no-op. New image slots use `initial` until a real build succeeds; promotion
-explicitly rejects that placeholder. Existing digest pins need a successful build.
+explicitly rejects that placeholder. The temporary Task now starts the existing
+preprod build launcher for selected services still tagged `initial`, waits for
+the actual fanout to succeed (not just launcher success), then allows promotion
+to read the fresh values. Scan, gate, signing and signature verification remain
+required. Existing digest pins need a successful build. The wait is bounded at
+45 minutes; a timed-out or cancelled promotion does not cancel the independent
+preprod build. Follow its logged run name and retry after it succeeds.
 
 1. Upgrade Helm with the customer values.
 2. Run backend promotion with `target-environment=prod`, `sync-argocd=false`.
-   The first Task commits definitions even if subsequent promotion reports an
-   unbuilt service. Do the same for frontend if its definitions need preparation.
+   The first Task commits definitions and builds selected placeholder services
+   through the existing build launcher. Do the same for frontend if needed.
 3. Run the backend/frontend **preprod build** for newly initialized services.
    The successful build's updater writes its verified image and can fill missing
    entries from the controlled defaults. Failed builds cannot update values.

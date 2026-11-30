@@ -243,6 +243,7 @@ spec:
       taskRef: {name: {{ $scope }}-promotion-prepare-application-values}
       params:
         - {name: sync-argocd, value: $(params.sync-argocd)}
+        - {name: services, value: $(params.services)}
 {{- end }}
 {{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
     - name: prepare-environment-values

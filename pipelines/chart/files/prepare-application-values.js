@@ -38,7 +38,51 @@ function prepare(source, production, config, defaults) {
   }
   return {preprod, prod};
 }
-module.exports = {prepare};
+async function buildMissing(api, document, config, input, sleep, now, log = () => {}) {
+  const names = require('./application-promotion.js').selectedServices(input.services, config.catalog);
+  const applications = document?.['argocd-applications']?.applications || {};
+  const missing = names.filter(name => applications[config.sourcePrefix + name]?.overrideValues?.image?.tag === 'initial');
+  if (!missing.length) { log('No selected services need an initial preprod build'); return []; }
+  check(/^[a-z0-9-]+$/.test(input.namespace) && /^[a-f0-9-]{36}$/.test(input.uid), 'Invalid preparation identity');
+  const scope = input.scope;
+  check(['backend','frontend'].includes(scope), 'Invalid build scope');
+  const base = '/apis/tekton.dev/v1/namespaces/' + input.namespace + '/pipelineruns';
+  const name = scope + '-onboard-' + input.uid;
+  const run = {apiVersion:'tekton.dev/v1', kind:'PipelineRun', metadata:{name,namespace:input.namespace,
+    labels:{'customer.mofa.gov.sa/preparation':input.uid}}, spec:{pipelineRef:{name:'application-'+scope+'-build'},
+    taskRunTemplate:{serviceAccountName:input.serviceAccount},timeouts:{pipeline:'20m0s',tasks:'19m0s'},
+    params:[{name:'services',value:missing.join(',')}]}};
+  let launcher;
+  try { launcher=await api('POST',base,run); }
+  catch(error) { if(error.status!==409)throw error; launcher=await api('GET',base+'/'+name); }
+  check(launcher.metadata?.labels?.['customer.mofa.gov.sa/preparation'] === input.uid &&
+    launcher.spec?.pipelineRef?.name === run.spec.pipelineRef.name &&
+    launcher.spec?.params?.find(p=>p.name==='services')?.value === missing.join(','), 'Existing onboarding run has different inputs');
+  log('Initial preprod build launcher: '+name+'; services: '+missing.join(','));
+  const deadline = now() + 45*60*1000;
+  const wait = async name => {
+    check(/^[a-z0-9-]+$/.test(name), 'Invalid build run result');
+    while(now()<deadline) {
+      const result=await api('GET',base+'/'+name);
+      const condition=result.status?.conditions?.find(c=>c.type==='Succeeded');
+      if(condition?.status==='False')throw Error('Initial preprod build failed: '+name+'; inspect its logs before retrying promotion');
+      if(condition?.status==='True')return result;
+      await sleep(5000);
+    }
+    throw Error('Initial preprod build is still running; inspect '+name+' and rerun promotion after it completes');
+  };
+  launcher=await wait(name);
+  const results=launcher.status.results || launcher.status.pipelineResults || [];
+  const child=results.find(r=>r.name==='build-pipeline-run')?.value;
+  check(typeof child==='string' && child.startsWith(scope+'-build-fanout-'), 'Launcher did not report the expected build run');
+  log('Waiting for initial preprod build: '+child);
+  const built=await wait(child);
+  check(built.spec?.pipelineRef?.name === 'application-'+scope+'-build-fanout' || built.spec?.pipelineSpec,
+    'Initial build did not execute the expected fanout');
+  log('Initial preprod build completed: '+child);
+  return missing;
+}
+module.exports = {prepare, buildMissing};
 if (require.main === module) {
   const fs = require('node:fs'), path = require('node:path'), yaml = require('/config/js-yaml.js');
   const config = JSON.parse(fs.readFileSync('/config/promotion.json','utf8'));
@@ -49,6 +93,11 @@ if (require.main === module) {
     return resolved;
   };
   const source = filename('/work/preprod',config.sourceFile);
+  const loadSource = () => yaml.load(fs.readFileSync(source,'utf8'),{schema:yaml.JSON_SCHEMA,maxDepth:100});
+  if (process.env.ACTION === 'build-missing') {
+    const {kubeClient}=require('./backend-dispatch.js');
+    buildMissing(kubeClient(fs,require('node:https')),loadSource(),config,{services:process.env.SERVICES,namespace:process.env.NAMESPACE,uid:process.env.TASK_UID,scope:process.env.SCOPE,serviceAccount:process.env.BUILD_SERVICE_ACCOUNT},ms=>new Promise(resolve=>setTimeout(resolve,ms)),Date.now,console.log).catch(error=>{console.error(error.message);process.exitCode=1;});
+  } else {
   const target = filename('/work/prod',config.targets.find(t=>t.name==='prod').file);
   const load = file => yaml.load(fs.readFileSync(file,'utf8'),{schema:yaml.JSON_SCHEMA,maxDepth:100});
   const before = {preprod:load(source),prod:load(target)};
@@ -59,4 +108,5 @@ if (require.main === module) {
       console.log('Prepared '+environment+' applications in '+file);
     }
   }
+}
 }
