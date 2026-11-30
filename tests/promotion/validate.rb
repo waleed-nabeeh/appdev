@@ -38,6 +38,8 @@ docs = YAML.load_stream(run(*command)).compact
   check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
   check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'Preparation must use distinct environment Application names')
+  check(pipeline['params'].map { |p| p['name'] }.sort == %w[services sync-argocd target-environment], 'Promotion form must contain exactly three inputs')
+  pipeline.to_json.scan(/\$\(params\.([^)]+)\)/).flatten.each { |name| check(pipeline['params'].any? { |p| p['name'] == name }, 'Reference to a removed public input') }
   check(pipeline['params'].find { |p| p['name'] == 'services' }['default'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing UI defaults')
   check(pipeline['params'].find { |p| p['name'] == 'sync-argocd' }['default'] == 'false', 'Customer temporary default must allow GitOps-only mode')
   check(pipeline['params'].find { |p| p['name'] == 'target-environment' }['default'] == 'prod', 'Production must be the default; DR explicitly selected')

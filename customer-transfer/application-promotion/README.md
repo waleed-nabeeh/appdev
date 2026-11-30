@@ -92,8 +92,8 @@ renaming does not rewrite an Angular bundle.
 
 ## First run: create a missing file once
 
-Supply the complete reviewed target Helm values YAML through the `initial-values`
-pipeline input. It must contain `argocd-applications.applications` and every enabled
+Supply the complete reviewed target Helm values YAML through the Helm
+`applicationPromotion.<scope>.initialValues.<environment>` setting. It must contain `argocd-applications.applications` and every enabled
 service for that scope, with the target prefix, destination namespace and
 `autoSync: false`. Fill actual cluster destinations, AppProjects, routes, chart
 versions, resources and Secret **references** for the selected environment. Do
@@ -101,7 +101,7 @@ not paste passwords, private keys or Secret data into pipeline parameters.
 
 If the file is absent, the pipeline initializes it from these values, inserts the
 selected verified preprod image references, and commits it after verification.
-If it already exists, `initial-values` is ignored and only selected image fields
+If it already exists, the Helm initialization seed is ignored and only selected image fields
 are updated. A missing target without initial values fails without a Git commit.
 A PROD run creates only its scope's PROD file; the first explicitly started DR
 run creates its DR file. The preprod source file is never changed.
@@ -130,7 +130,7 @@ No Argo/Kubernetes API calls are made in this mode. Image lookup, signature
 verification, target initialization and GitOps updates still run. Final status
 is `gitops-updated`, not deployed or healthy. DR remains explicitly selected.
 
-Existing missing-file requirements remain: supply reviewed `initial-values` if
+Existing missing-file requirements remain: supply reviewed Helm initial values if
 there is no target file/Helm seed. Disabling Argo does not invent environment
 configuration. To deploy through Argo, set `sync-argocd=true` on the run and supply
 valid Argo inputs/RBAC, or restore `argo.syncEnabled: true` in Helm values.
@@ -139,7 +139,7 @@ valid Argo inputs/RBAC, or restore `argo.syncEnabled: true` in Helm values.
 
 Customer values now contain namespace `visa-argocd`, observed PROD root
 `production-uvisa-root-application`, and assumed DR root
-`dr-uvisa-root-application`. Runtime root/namespace overrides remain optional.
+`dr-uvisa-root-application`. No runtime root/namespace input is needed.
 Helm grants named get/patch access to those two roots and the 34 enabled PROD/DR
 backend/frontend child Applications; it does not grant namespace-wide admin.
 Temporary file preparation is disabled. GitOps-only promotion remains the default;
@@ -211,24 +211,24 @@ sync must be disabled on the root and selected children. Child Applications must
 be in the configured Argo namespace. Plugin roots and multi-source children are
 not supported. No Argo controller configuration is changed.
 
-## Runtime inputs
+## Runtime inputs — three fields only
 
-| Input | Required value |
+| Input | Meaning |
 | --- | --- |
-| target-environment | prod (default), or explicitly dr for manual DR |
-| services | Allowed service CSV or all; begin with acl-service/admin-portal |
-| gitops-commit | Optional full GitOps source SHA; empty captures branch HEAD once and pins that snapshot throughout the run |
-| sync-argocd | false for temporary GitOps-only mode; true to synchronize and wait for health |
-| argo-namespace | Required only with sync-argocd=true |
-| argo-root-application | Required only with sync-argocd=true; existing root loading the target file |
-| initial-values | Complete reviewed YAML, only required when the target is missing and no Helm seed is configured |
+| sync-argocd | false by default: update GitOps only; true: sync selected Applications and wait for health |
+| services | Allowed service CSV or all |
+| target-environment | prod by default, or dr for a separate manual DR run |
+
+There are no SHA, initial-values, namespace or root inputs on the promotion form.
+The pipeline captures GitOps branch HEAD once and pins it throughout the run.
+The Argo namespace and root are selected from Helm configuration based on the
+environment. SHA results remain available for audit; they are not user inputs.
+If initial file creation is required, configure its reviewed seed through Helm.
 
 Use ServiceAccount `pipeline`; no workspace/PVC inputs are required. Git and
 registry credentials are the existing Vault/ESO-synchronized Secrets. Starting
 this run is an authorized deployment action, not a business approval workflow.
-The included PipelineRun YAML files contain the observed PROD root and namespace.
-GitOps-only mode remains the default. DR automatically selects its configured root
-when argo-root-application is empty; do not pass the PROD root for a DR run.
+The included example runs contain only the three supported parameters.
 
 ## Execution
 

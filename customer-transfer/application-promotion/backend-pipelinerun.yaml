@@ -13,9 +13,7 @@ spec:
   timeouts:
     pipeline: 1h0m0s
   params:
+    - {name: sync-argocd, value: "false"}
     - {name: target-environment, value: prod}
-    - {name: gitops-commit, value: ""}
-    - {name: argo-namespace, value: "visa-argocd"}
-    - {name: argo-root-application, value: "production-uvisa-root-application"}
     - name: services
       value: acl-service
