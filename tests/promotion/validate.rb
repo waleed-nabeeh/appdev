@@ -23,7 +23,7 @@ check(customer_values.dig('gitops', 'revision') == 'production', 'Customer promo
     check(settings.fetch('initialValues').key?(environment), 'Expose first-run initial values in customer configuration')
   end
 end
-command = %w[helm template release-pipeline pipelines/chart -n devops -f customer-transfer/application-build/values.yaml --set applicationPromotion.prepareApplicationValues=false]
+command = %w[helm template release-pipeline pipelines/chart -n devops -f customer-transfer/application-build/values.yaml]
 temporary = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareApplicationValues=true')).compact
 %w[backend frontend].each do |scope|
   p = temporary.find { |d| d['kind']=='Pipeline' && d.dig('metadata','name')=="application-#{scope}-promotion" }
@@ -94,7 +94,8 @@ permissions = docs.select { |d| d['kind'] == 'Role' && d.dig('metadata', 'namesp
 check(permissions.size == 1, 'Expected one explicit Argo namespace Role')
 rule = permissions.first['rules'].first
 check(rule['verbs'] == %w[get patch] && rule['resourceNames'].size == 42 && !rule['resourceNames'].include?('*'), 'Grant only 2 roots and 40 selected child names')
-check(customer_values['prepareEnvironmentFiles'] == false, 'Temporary preparation must be disabled')
+check(customer_values['prepareEnvironmentFiles'] == false && customer_values['prepareApplicationValues'] == false, 'Both temporary preparation modes must be disabled')
+check(docs.none? { |d| d['kind'] == 'Task' && d.dig('metadata','name').end_with?('-prepare-application-values') }, 'Temporary application preparation Tasks must not be installed')
 %w[production dr].each do |environment|
   root = YAML.load_file("customer-transfer/application-promotion/argocd/#{environment}-root-app.yaml")
   source = root['spec']['source']

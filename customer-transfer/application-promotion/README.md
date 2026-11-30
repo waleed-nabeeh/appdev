@@ -1,3 +1,9 @@
+Preparation is now **disabled** in customer values. After Helm upgrade, both
+promotion pipelines start with `validate-deployment`; preparation Tasks and their
+automatic initial-build step are absent. Preprod builds are started through the
+normal backend/frontend build pipelines. Existing GitOps values are retained.
+The opt-in procedure below is historical and is not active in the installation.
+
 ## Temporary preprod and PROD preparation
 
 Customer `applicationPromotion.prepareApplicationValues: true` temporarily adds

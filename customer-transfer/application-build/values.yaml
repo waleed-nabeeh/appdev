@@ -58,8 +58,8 @@ applicationPromotion:
   enabled: true
   # File preparation completed; normal promotions no longer rewrite environment settings.
   prepareEnvironmentFiles: false
-  # TEMPORARY: prepare preprod and PROD definitions, then disable after review.
-  prepareApplicationValues: true
+  # Preparation completed; normal promotion only verifies and promotes existing images.
+  prepareApplicationValues: false
   # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
   environmentMappings:
     prod:
