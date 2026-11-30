@@ -61,6 +61,20 @@ The four seed documents are configuration, not secrets, and are held in
 Helm/ConfigMaps. Their contents are not deployment-ready merely because they can
 be rendered: do not copy preprod namespaces, routes or appsettings into PROD.
 
+## Temporary GitOps-only mode
+
+Customer values currently set `applicationPromotion.argo.syncEnabled: false`.
+New promotion runs therefore default `sync-argocd=false`: leave Argo namespace
+and root inputs empty. Preflight still requires the approved full GitOps SHA,
+but does not call Argo/Kubernetes APIs in this mode. Image lookup, signature
+verification, target initialization and GitOps updates still run. Final status
+is `gitops-updated`, not deployed or healthy. DR remains explicitly selected.
+
+Existing missing-file requirements remain: supply reviewed `initial-values` if
+there is no target file/Helm seed. Disabling Argo does not invent environment
+configuration. To deploy through Argo, set `sync-argocd=true` on the run and supply
+valid Argo inputs/RBAC, or restore `argo.syncEnabled: true` in Helm values.
+
 ## Argo configuration and least-privilege access
 
 Before the Helm install, populate `applicationPromotion.argo.permissions` in
@@ -100,8 +114,9 @@ this initial implementation. No changes to Argo controller configuration occur.
 | target-environment | prod (default), or explicitly dr for manual DR |
 | services | Allowed service CSV or all; begin with acl-service/admin-portal |
 | gitops-commit | Exact approved 40-character GitOps source SHA; required by preflight |
-| argo-namespace | Namespace containing the root and selected child Applications |
-| argo-root-application | Existing root that loads the selected destination values file |
+| sync-argocd | false for temporary GitOps-only mode; true to synchronize and wait for health |
+| argo-namespace | Required only with sync-argocd=true |
+| argo-root-application | Required only with sync-argocd=true; existing root loading the target file |
 | initial-values | Complete reviewed YAML, only required when the target is missing and no Helm seed is configured |
 
 Use ServiceAccount `pipeline`; no workspace/PVC inputs are required. Git and

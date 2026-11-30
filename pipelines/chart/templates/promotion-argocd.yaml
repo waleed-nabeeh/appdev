@@ -8,6 +8,7 @@ metadata:
   namespace: {{ $.Release.Namespace }}
 spec:
   params:
+    - {name: sync-enabled, type: string, default: "true"}
     - {name: action, type: string}
     - {name: target-environment, type: string}
     - {name: argo-namespace, type: string}
@@ -30,6 +31,7 @@ spec:
       volumeMounts:
         - {name: config, mountPath: /config, readOnly: true}
       env:
+        - {name: SYNC_ENABLED, value: $(params.sync-enabled)}
         - {name: IMAGES, value: $(params.images)}
         - {name: SERVICES, value: $(params.services)}
         - {name: RUN_ID, value: $(context.taskRun.uid)}

@@ -217,12 +217,13 @@ metadata:
 spec:
   description: Verify approved preproduction images, initialize a missing target from reviewed values, update only PROD or manually selected DR, then sync Argo CD and wait for health.
   params:
+    - {name: sync-argocd, type: string, default: {{ $root.Values.applicationPromotion.argo.syncEnabled | toString | quote }}, description: "true deploys through Argo; false updates GitOps only and needs no Argo inputs"}
     - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
     - {name: initial-values, type: string, default: "", description: "Full target values YAML for first-run initialization only; no credentials"}
     - {name: argo-namespace, type: string, default: "", description: "Namespace containing the existing Argo root and child Applications"}
     - {name: argo-root-application, type: string, default: "", description: "Existing Git-backed root Application loading the selected target values file"}
     - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
-    - {name: gitops-commit, type: string, default: "", description: "Approved full GitOps SHA; empty snapshots the configured branch at start"}
+    - {name: gitops-commit, type: string, default: "", description: "Required approved full GitOps SHA"}
   results:
     - {name: deployment-status, value: $(tasks.argocd-sync.results.deployment-status)}
     - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
@@ -232,6 +233,7 @@ spec:
     - name: validate-deployment
       taskRef: {name: {{ $scope }}-promotion-argocd}
       params:
+        - {name: sync-enabled, value: $(params.sync-argocd)}
         - {name: action, value: validate}
         - {name: gitops-commit, value: $(params.gitops-commit)}
         - {name: services, value: $(params.services)}
@@ -273,6 +275,7 @@ spec:
       runAfter: [update-gitops]
       taskRef: {name: {{ $scope }}-promotion-argocd}
       params:
+        - {name: sync-enabled, value: $(params.sync-argocd)}
         - {name: action, value: sync}
         - {name: images, value: $(tasks.read-release-manifest.results.images)}
         - {name: target-environment, value: $(params.target-environment)}

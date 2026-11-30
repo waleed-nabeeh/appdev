@@ -74,6 +74,8 @@ applicationPromotion:
     - {name: prod, applicationPrefix: "prod-"}
     - {name: dr, applicationPrefix: "dr-"}
   argo:
+    # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
+    syncEnabled: false
     # Populate with the actual Argo namespace, root and child names before promotion.
     # The runtime namespace/root inputs do not grant permissions by themselves.
     permissions: []

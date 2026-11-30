@@ -36,6 +36,7 @@ docs = YAML.load_stream(run(*command)).compact
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
   check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'PROD and DR must have distinct Application identities')
   check(pipeline['params'].find { |p| p['name'] == 'services' }['default'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing UI defaults')
+  check(pipeline['params'].find { |p| p['name'] == 'sync-argocd' }['default'] == 'false', 'Customer temporary default must allow GitOps-only mode')
   check(pipeline['params'].find { |p| p['name'] == 'target-environment' }['default'] == 'prod', 'Production must be the default; DR explicitly selected')
   check(pipeline.fetch('workspaces', []).empty?, 'No manual workspace inputs for promotion')
   check(pipeline['tasks'].map { |t| t['name'] } == phases, 'Design stages must be separate graph Tasks')

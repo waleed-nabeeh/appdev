@@ -37,6 +37,7 @@ pvcCleanup:
 applicationPromotion:
   enabled: false
   argo:
+    syncEnabled: true
     # Grant only these Application names in each namespace; used by runtime inputs.
     permissions: []
   gitops:

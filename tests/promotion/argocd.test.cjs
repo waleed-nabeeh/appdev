@@ -28,6 +28,14 @@ function fixture(environment, options = {}) {
   return {input,docs,patches,run: overrides=>deploy(api,{...input,...overrides},async ms=>{clock+=ms;},()=>clock)};
 }
 module.exports=(async()=>{
+  const noApi = () => {throw Error('GitOps-only mode must not access Argo or Kubernetes APIs');};
+  for (const action of ['validate', 'sync']) {
+    const status = await deploy(noApi, {enabled:'false',action,environment:'prod',revision:'a'.repeat(40)}, async()=>{}, ()=>0);
+    assert.equal(status,action==='validate'?'gitops-only-validated':'gitops-updated');
+  }
+  await assert.rejects(deploy(noApi,{enabled:'invalid',action:'sync',environment:'prod',revision:'a'.repeat(40)},async()=>{},()=>0),/true or false/);
+  await assert.rejects(deploy(noApi,{enabled:'false',action:'sync',environment:'prod',revision:''},async()=>{},()=>0),/approved gitops/);
+
   for(const environment of ['prod','dr']) {
     const f=fixture(environment);
     assert.equal(await f.run({action:'validate'}),'validated');assert.equal(f.patches.length,0);

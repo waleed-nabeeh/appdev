@@ -5,10 +5,13 @@ function name(value) { return typeof value === 'string' && value.length <= 253 &
 async function deploy(api, input, sleep, now, yaml = require('./vendor/js-yaml.js')) {
   check(['validate', 'sync'].includes(input.action), 'Invalid Argo action');
   check(['prod', 'dr'].includes(input.environment), 'Select target-environment prod or dr');
+  check(/^[a-f0-9]{40}$/.test(input.revision), 'Provide the exact approved gitops-commit SHA');
+  const enabled = String(input.enabled ?? 'true');
+  check(['true', 'false'].includes(enabled), 'sync-argocd must be true or false');
+  if (enabled === 'false') return input.action === 'validate' ? 'gitops-only-validated' : 'gitops-updated';
   check(name(input.namespace) && input.namespace.length <= 63 && !input.namespace.includes('.') && name(input.root), 'Provide argo-namespace and argo-root-application');
   const target = input.config.targets.find(t => t.name === input.environment);
   check(target, 'Missing environment mapping');
-  check(/^[a-f0-9]{40}$/.test(input.revision), 'Provide the exact approved gitops-commit SHA');
   const selected = input.action === 'validate' ?
     (input.services.trim() === 'all' ? input.config.catalog.map(s => s.name) : input.services.split(',').map(s => s.trim())) : [];
   check(selected.every(s => input.config.catalog.some(c => c.name === s)), 'Invalid selected service for Argo deployment');
@@ -100,7 +103,7 @@ if (require.main === module) {
   const fs = require('node:fs');
   const {kubeClient} = require('/config/backend-dispatch.js');
   deploy(kubeClient(fs, require('node:https')), {
-    action: process.env.ACTION, environment: process.env.TARGET_ENVIRONMENT,
+    enabled: process.env.SYNC_ENABLED, action: process.env.ACTION, environment: process.env.TARGET_ENVIRONMENT,
     namespace: process.env.ARGO_NAMESPACE, root: process.env.ARGO_ROOT,
     images: process.env.IMAGES || '', applications: process.env.APPLICATIONS || '', services: process.env.SERVICES || 'all',
     revision: process.env.GITOPS_COMMIT, repository: process.env.GITOPS_URL,
