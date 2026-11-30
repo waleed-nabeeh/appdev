@@ -38,18 +38,55 @@ dr-backend.yaml; run frontend promotion separately to prepare its two files.
 - Existing target files keep their own environment configuration.
 - `pre-*` Application map keys and their `name` fields become `prod-*`/`dr-*`.
 - Auto-sync is disabled in prepared target application definitions.
-- Existing image tags, namespaces, routes, projects and Secret references are
-  preserved. No global string replacement is performed.
+- Image tags, registry references, resource limits and chart versions are preserved.
+- Explicit assumed environment mappings convert preprod namespaces/projects,
+  inherited cluster destinations, route domains, environment Secret references,
+  appsettings Secret names and config mount filenames. No global replacement is used.
+- Existing custom environment values that do not match the preprod patterns are
+  preserved rather than overwritten.
 - Already prepared files create no new change; conflicting old/new keys fail.
 
-This is explicitly temporary Git file preparation, NOT real environment
-configuration. Any remaining `pre` references in namespaces, routes, Secrets or
-application settings require environment-specific review; they are not inferred.
+This remains temporary Git-only preparation. The user authorized assumed PROD/DR
+mappings in `applicationPromotion.environmentMappings`; these are not verified
+cluster registrations, DNS records or existing Secrets. Names and references are
+updated, but no Secret contents, Vault records, DB/SSO settings or DNS records are
+created. The common `pullsecret` name is retained separately in each namespace.
 It requires `sync-argocd=false` and refuses to run with Argo synchronization enabled.
 Disable `prepareEnvironmentFiles` after reviewing the files and before enabling
 Argo sync. After preparation, the normal promotion updates only the selected
 environment's images; ongoing DR promotion remains manual. This first Task's Git
 commit persists even if subsequent image verification/promotion fails.
+
+## Assumed PROD and DR environment values
+
+The four complete review files are in `customer-transfer/application-promotion/values/`.
+They derive from the checked-in preprod references; their starter image tags must
+not overwrite current live tags. The first pipeline Task applies the same mapping
+to live files and preserves their current image references.
+
+| Setting | PROD assumption | DR assumption |
+| --- | --- | --- |
+| Argo cluster alias | prod | dr |
+| AppProject | production-core-apps | dr-core-apps |
+| Namespaces | prod-backend / prod-frontend | dr-backend / dr-frontend |
+| Route domain | apps.int.prod-visa-ocp.mofa.gov.sa | apps.int.dr-visa-ocp.mofa.gov.sa |
+| Route hostname suffix | -prod | -dr |
+| Environment Secret | <service>-prod-external | <service>-dr-external |
+| Configuration Secret | <service>-prod-appsettings | <service>-dr-appsettings |
+| Runtime environment | Production | Production |
+| Configuration key/mount | appsettings.Production.json | appsettings.Production.json |
+
+Backend Secrets must contain `appsettings.Production.json` and, where mounted,
+`appsettings.json`. Setting both runtime variables to Production matches the
+configuration mount and preserves standard production-mode behavior. Volume names
+are changed consistently with volumeMount names. This assumes the installed app
+chart's existing `env.plain` convention. Secret **data** must be environment-correct;
+references alone do not provide credentials or database/auth endpoints.
+
+Frontend image contents remain unchanged. The existing images were built with
+`BUILD_ENVIRONMENT=dev`; verify compiled API/auth URLs or an established runtime
+configuration mechanism before using them for real PROD/DR traffic. Values-file
+renaming does not rewrite an Angular bundle.
 
 ## First run: create a missing file once
 

@@ -50,6 +50,24 @@ applicationPromotion:
   enabled: true
   # TEMPORARY: first task prepares both target files; keep Argo sync disabled.
   prepareEnvironmentFiles: true
+  # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
+  environmentMappings:
+    prod:
+      environment: prod
+      runtimeEnvironment: Production
+      project: production-core-apps
+      clusterName: prod
+      namespaces: {pre-backend: prod-backend, pre-frontend: prod-frontend}
+      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
+      routeDomain: apps.int.prod-visa-ocp.mofa.gov.sa
+    dr:
+      environment: dr
+      runtimeEnvironment: Production
+      project: dr-core-apps
+      clusterName: dr
+      namespaces: {pre-backend: dr-backend, pre-frontend: dr-frontend}
+      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
+      routeDomain: apps.int.dr-visa-ocp.mofa.gov.sa
   # Promotion reads preprod and writes the selected environment in this repository/branch.
   gitops:
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts

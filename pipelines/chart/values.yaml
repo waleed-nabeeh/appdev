@@ -37,6 +37,7 @@ pvcCleanup:
 applicationPromotion:
   enabled: false
   prepareEnvironmentFiles: false
+  environmentMappings: {}
   argo:
     syncEnabled: true
     # Grant only these Application names in each namespace; used by runtime inputs.
