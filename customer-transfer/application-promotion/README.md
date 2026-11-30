@@ -29,7 +29,8 @@ Customer target Application prefixes are `prod-` and `dr-`; preprod stays `pre-`
 
 ## Temporary first-task preparation
 
-Customer values currently enable `applicationPromotion.prepareEnvironmentFiles`.
+`applicationPromotion.prepareEnvironmentFiles` is now disabled after the temporary
+preparation succeeded. It remains available as an explicit temporary option.
 The first `prepare-environment-values` Task commits BOTH target files for its scope
 before image verification/promotion. Backend prepares prod-backend.yaml and
 dr-backend.yaml; run frontend promotion separately to prepare its two files.
@@ -133,20 +134,66 @@ there is no target file/Helm seed. Disabling Argo does not invent environment
 configuration. To deploy through Argo, set `sync-argocd=true` on the run and supply
 valid Argo inputs/RBAC, or restore `argo.syncEnabled: true` in Helm values.
 
+## Filled Argo settings and one-time root wiring
+
+Customer values now contain namespace `visa-argocd`, observed PROD root
+`production-uvisa-root-application`, and assumed DR root
+`dr-uvisa-root-application`. Runtime root/namespace overrides remain optional.
+Helm grants named get/patch access to those two roots and the 34 enabled PROD/DR
+backend/frontend child Applications; it does not grant namespace-wide admin.
+Temporary file preparation is disabled. GitOps-only promotion remains the default;
+set `sync-argocd=true` on a run only after the root wiring and environment checks.
+
+The screenshot root reads repository `argocd`, branch/path `production`, not the
+HelmCharts repository. Therefore changing permissions alone is insufficient.
+Prepared complete root definitions are in:
+
+- `argocd/production-root-app.yaml`: observed PROD root, with external values added.
+- `argocd/dr-root-app.yaml`: equivalent DR pattern, assumed branch/path `dr`.
+
+Commit the PROD definition to **argocd / production /
+production/root-app/root-app.yaml**, and the DR definition to the equivalent
+**argocd / dr / dr/root-app/root-app.yaml**. Preserve any additional live settings
+not present in the supplied screenshot. These root definitions are separate from
+the pipeline Helm release; installing that release does not modify live Argo roots.
+Use your existing root bootstrap/reconciliation process to load the updated CRs.
+A namespace administrator can validate schema first:
+
+```bash
+oc explain application.spec.sources --api-version=argoproj.io/v1alpha1
+oc apply --dry-run=server -f customer-transfer/application-promotion/argocd/production-root-app.yaml
+oc apply --dry-run=server -f customer-transfer/application-promotion/argocd/dr-root-app.yaml
+```
+
+The two-source layout preserves the existing argocd chart and its original values
+files, adding `$promotion/app-chart/prod-backend.yaml` and
+`$promotion/app-chart/prod-frontend.yaml` from RedHat_HelmCharts/dev. DR adds its own
+two files. Neither repository is mirrored or relocated. Argo must have read
+credentials for both repositories, and each root AppProject must allow both URLs
+in `spec.sourceRepos` while retaining its other approved repositories.
+Multi-source external Helm values require compatible installed Argo CD support;
+validate the installed CRD/server before applying. This has not been tested on the
+customer server. An unwired old root is rejected before promotion Git writes.
+
+For sync, the root's chart revision is pinned to its already resolved Git SHA,
+while the values source is pinned to the new HelmCharts commit. The pipeline
+checks both completion revisions and synchronizes only selected Application
+resources, without pruning. The children then use their own chart revisions.
+The pipeline does not rewrite root specs or automatically enable auto-sync.
+
 ## Argo configuration and least-privilege access
 
-Before the Helm install, populate `applicationPromotion.argo.permissions` in
-customer values with the existing Argo namespace and explicit root/child names.
-For example (replace with the actual namespace and complete Application lists):
+The complete `applicationPromotion.argo.permissions` list is filled in customer
+values. The following illustrates a subset; retain the complete list in the file:
 
 ```yaml
 applicationPromotion:
   argo:
     permissions:
-      - namespace: actual-argo-namespace
+      - namespace: visa-argocd
         applications:
           - actual-prod-backend-root
-          - pre-acl-service
+          - prod-acl-service
           # Add every other permitted backend/portal and root.
           # Add DR roots/children in a separate namespace/Argo instance when names match.
 ```
@@ -156,14 +203,12 @@ ServiceAccount. Empty permissions grant no new Argo access; external existing
 RBAC may already provide it. The installer must be authorized to grant these
 permissions in the listed namespace. Runtime inputs cannot grant themselves RBAC.
 
-Each existing root must be a single-source, Git-backed Helm Application tracking
-the configured repository and dev branch, and load the selected target file via
-`spec.source.helm.valueFiles`. For a root with `source.path: app-chart`, use
-`valueFiles: [prod-backend.yaml]` (or the other corresponding file). PROD and DR
-must use isolated roots; a root loading both environments is rejected. Automatic
+Each root must be Git-backed and load the selected target values file. The supplied
+customer root definitions use the two-source layout described above. A direct
+HelmCharts root remains supported for installations using that layout. Automatic
 sync must be disabled on the root and selected children. Child Applications must
-be in the input Argo namespace. Multi-source/plugin roots are not supported by
-this initial implementation. No changes to Argo controller configuration occur.
+be in the configured Argo namespace. Plugin roots and multi-source children are
+not supported. No Argo controller configuration is changed.
 
 ## Runtime inputs
 
@@ -180,8 +225,9 @@ this initial implementation. No changes to Argo controller configuration occur.
 Use ServiceAccount `pipeline`; no workspace/PVC inputs are required. Git and
 registry credentials are the existing Vault/ESO-synchronized Secrets. Starting
 this run is an authorized deployment action, not a business approval workflow.
-The included PipelineRun YAML files contain explicit placeholders and must be
-filled before `oc create`; they are not immediately runnable production defaults.
+The included PipelineRun YAML files contain the observed PROD root and namespace.
+GitOps-only mode remains the default. DR automatically selects its configured root
+when argo-root-application is empty; do not pass the PROD root for a DR run.
 
 ## Execution
 
@@ -201,12 +247,13 @@ are resolved to digests and verified using RHTAS. A fresh checkout rejects
 concurrent source/selected-target changes, rechecks tags, and updates the selected
 file only. Unrelated environment changes do not block the selected environment.
 
-Argo sync first synchronizes the root at the resulting Git commit, then the
+Argo sync first synchronizes only selected child Application definitions from the
+root at the resulting Git commit, then the
 selected children at their own configured chart revisions. It checks child image
 repositories/tags against promoted results. Sync requests use resourceVersion
 checks, refuse active operations, and do not request pruning or force. Root synchronization wait is bounded to 15 minutes; selected-child wait to 30
-minutes. The root must finish this Task's operation and be Synced at the Git
-commit before children start. Root health is not awaited first because an
+minutes. The root must finish this Task's scoped operation at the pinned source revisions
+before children start. Unrelated root resources may remain OutOfSync. Root health is not awaited first because an
 app-of-apps health check can depend on its children. Selected children must finish
 this Task's operation and be Synced and Healthy.
 Argo sync failure fails the pipeline, but the Git commit remains: inspect before

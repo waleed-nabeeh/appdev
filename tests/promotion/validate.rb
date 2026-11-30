@@ -31,6 +31,9 @@ docs = YAML.load_stream(run(*command)).compact
   phases = %w[prepare-environment-values validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
   definitions = phases.to_h { |phase| [phase, find.call('Task', "#{scope}-promotion-#{%w[validate-deployment argocd-sync].include?(phase) ? 'argocd' : phase}")['spec']] }
   config = JSON.parse(find.call('ConfigMap', "#{scope}-promotion-code")['data']['promotion.json'])
+  check(config.dig('argo', 'namespace') == 'visa-argocd', 'Argo namespace must be filled')
+  check(config.dig('argo', 'roots', 'prod') == 'production-uvisa-root-application', 'Observed PROD root must be filled')
+  check(config.dig('argo', 'roots', 'dr') == 'dr-uvisa-root-application', 'DR root pattern must be filled')
   check(config['catalog'].size == (scope == 'backend' ? 14 : 3), 'Promotion catalog must match current build allowlist')
   check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
   check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
@@ -68,6 +71,19 @@ docs = YAML.load_stream(run(*command)).compact
   update = definitions.fetch('update-gitops')
   check(update['steps'].map { |s| s['name'] } == %w[read-preproduction plan-promotion recheck-tags update-gitops push-production-and-dr], 'Recheck tags before writing targets')
   check(pipeline['tasks'].find { |t| t['name'] == 'update-gitops' }['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
+end
+permissions = docs.select { |d| d['kind'] == 'Role' && d.dig('metadata', 'namespace') == 'visa-argocd' }
+check(permissions.size == 1, 'Expected one explicit Argo namespace Role')
+rule = permissions.first['rules'].first
+check(rule['verbs'] == %w[get patch] && rule['resourceNames'].size == 36 && !rule['resourceNames'].include?('*'), 'Grant only 2 roots and 34 selected child names')
+check(customer_values['prepareEnvironmentFiles'] == false, 'Temporary preparation must be disabled')
+%w[production dr].each do |environment|
+  root = YAML.load_file("customer-transfer/application-promotion/argocd/#{environment}-root-app.yaml")
+  chart, values = root['spec']['sources']
+  check(root.dig('metadata', 'namespace') == 'visa-argocd', 'Root namespace mismatch')
+  check(chart['path'] == environment && values['ref'] == 'promotion' && values['targetRevision'] == 'dev', 'External values wiring mismatch')
+  check(chart.dig('helm', 'valueFiles').count { |f| f.start_with?('$promotion/') } == 2, 'Both application scope files must be wired')
+  check(!root.dig('spec', 'syncPolicy', 'automated'), 'Root must remain manual')
 end
 disabled = YAML.load_stream(run('helm', 'template', 'release-pipeline', 'pipelines/chart')).compact
 check(disabled.none? { |d| d['metadata']['name'].include?('-promotion-read-release-manifest') }, 'New promotion must default off outside customer values')

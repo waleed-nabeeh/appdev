@@ -48,8 +48,8 @@ pvcCleanup:
   dryRun: false
 applicationPromotion:
   enabled: true
-  # TEMPORARY: first task prepares both target files; keep Argo sync disabled.
-  prepareEnvironmentFiles: true
+  # File preparation completed; normal promotions no longer rewrite environment settings.
+  prepareEnvironmentFiles: false
   # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
   environmentMappings:
     prod:
@@ -94,11 +94,62 @@ applicationPromotion:
     - {name: prod, applicationPrefix: "prod-"}
     - {name: dr, applicationPrefix: "dr-"}
   argo:
+    namespace: visa-argocd
+    roots:
+      prod: production-uvisa-root-application
+      # Assumed equivalent of the observed production root.
+      dr: dr-uvisa-root-application
+    rootSources:
+      prod:
+        repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+        revision: production
+        path: production
+      dr:
+        repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+        revision: dr
+        path: dr
     # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
     syncEnabled: false
-    # Populate with the actual Argo namespace, root and child names before promotion.
-    # The runtime namespace/root inputs do not grant permissions by themselves.
-    permissions: []
+    # Explicit names only; pipeline ServiceAccount gets get/patch, never namespace-wide admin.
+    permissions:
+      - namespace: visa-argocd
+        applications:
+          - production-uvisa-root-application
+          - dr-uvisa-root-application
+          - prod-acl-service
+          - prod-administration-service
+          - prod-audit-logging-service
+          - prod-core-service
+          - prod-identity-service
+          - prod-language-service
+          - prod-document-service
+          - prod-event-service
+          - prod-notification-service
+          - prod-request-service
+          - prod-stakeholder-service
+          - prod-applicant-service
+          - prod-visitvisa-service
+          - prod-realtime-service
+          - prod-admin-portal
+          - prod-applicant-portal
+          - prod-operational-portal
+          - dr-acl-service
+          - dr-administration-service
+          - dr-audit-logging-service
+          - dr-core-service
+          - dr-identity-service
+          - dr-language-service
+          - dr-document-service
+          - dr-event-service
+          - dr-notification-service
+          - dr-request-service
+          - dr-stakeholder-service
+          - dr-applicant-service
+          - dr-visitvisa-service
+          - dr-realtime-service
+          - dr-admin-portal
+          - dr-applicant-portal
+          - dr-operational-portal
 frontendPr:
   enabled: false
 backendBuild:

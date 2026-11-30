@@ -1,0 +1,43 @@
+# One-time root wiring; commit to the argocd repository before live synchronization.
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: production-uvisa-root-application
+  namespace: visa-argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+  labels:
+    unifiedvisaplatform.mofa.gov.sa/environment: production
+spec:
+  project: production-uvisa-app-infrastructure
+  destination:
+    namespace: visa-argocd
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ApplyOutOfSyncOnly=true
+  # Clear the old single source during migration to external Helm values.
+  source: null
+  sources:
+  - repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    targetRevision: production
+    path: production
+    helm:
+      version: v3
+      valueFiles:
+      - apps/global.yaml
+      - apps/infrastructure-apps.yaml
+      - apps/core-apps.yaml
+      - apps/external-secrets.yaml
+      - apps/matomo.yaml
+      - apps/appian.yaml
+      - apps/drupal.yaml
+      - apps/rdi.yaml
+      - apps/config-maps.yaml
+      - "$promotion/app-chart/prod-backend.yaml"
+      - "$promotion/app-chart/prod-frontend.yaml"
+  - repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
+    targetRevision: dev
+    ref: promotion

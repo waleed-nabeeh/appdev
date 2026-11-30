@@ -26,7 +26,7 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 data:
   promotion.json: |
-    {{ dict "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+    {{ dict "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
   backend-dispatch.js: |
 {{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
   promotion-argocd.js: |
@@ -222,8 +222,8 @@ spec:
     - {name: sync-argocd, type: string, default: {{ $root.Values.applicationPromotion.argo.syncEnabled | toString | quote }}, description: "true deploys through Argo; false updates GitOps only and needs no Argo inputs"}
     - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
     - {name: initial-values, type: string, default: "", description: "Full target values YAML for first-run initialization only; no credentials"}
-    - {name: argo-namespace, type: string, default: "", description: "Namespace containing the existing Argo root and child Applications"}
-    - {name: argo-root-application, type: string, default: "", description: "Existing Git-backed root Application loading the selected target values file"}
+    - {name: argo-namespace, type: string, default: {{ $root.Values.applicationPromotion.argo.namespace | quote }}, description: "Argo Application namespace; defaults from Helm values"}
+    - {name: argo-root-application, type: string, default: "", description: "Optional override; empty selects the configured PROD or DR root"}
     - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
     - {name: gitops-commit, type: string, default: "", description: "Optional full GitOps SHA; empty snapshots branch HEAD once at the read stage"}
   results:

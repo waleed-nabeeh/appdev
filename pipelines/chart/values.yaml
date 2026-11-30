@@ -39,6 +39,9 @@ applicationPromotion:
   prepareEnvironmentFiles: false
   environmentMappings: {}
   argo:
+    namespace: ""
+    roots: {prod: "", dr: ""}
+    rootSources: {}
     syncEnabled: true
     # Grant only these Application names in each namespace; used by runtime inputs.
     permissions: []
