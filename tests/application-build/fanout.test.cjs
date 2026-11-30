@@ -77,10 +77,10 @@ function verify(docs, scope, count) {
   }
   return {run, config, template, selected};
 }
-for (const count of [1, 2, 14]) verify(documents, 'backend', count);
+for (const count of [1, 2, 17]) verify(documents, 'backend', count);
 for (const count of [1, 2, 3]) verify(documents, 'frontend', count);
 for (const count of [1, 2, 3]) verify(frontendTestsEnabled, 'frontend', count);
-for (const count of [1, 2, 14]) verify(backendTestsEnabled, 'backend', count);
+for (const count of [1, 2, 17]) verify(backendTestsEnabled, 'backend', count);
 verify(allBackend, 'backend', 17);
 const {run, config, template, selected} = verify(documents, 'backend', 2);
 const backendCatalog = fixture(documents, 'backend').config.catalog;
@@ -89,7 +89,7 @@ check(selectDiff(['services/acl/MOFA.UnifiedVisaPlatform.ACL.Domain/Entity.cs'],
 check(selectDiff(['services/core/Domain/Entity.cs'], backendCatalog).join() === 'core-service', 'Core service changes select Core only');
 check(selectDiff(['services/acl/Controller.cs', 'services/core/Entity.cs'], backendCatalog).join() === 'acl-service,core-service', 'Two changed services select two lanes');
 for (const path of ['shared/Common.cs', 'certificates/ca.crt', 'Directory.Build.props', 'NuGet.Config']) {
-  check(selectDiff([path], backendCatalog).length === 14, 'Shared/build changes retain conservative fallback: ' + path);
+  check(selectDiff([path], backendCatalog).length === 17, 'Shared/build changes retain conservative fallback: ' + path);
 }
 reject(() => makeFanoutRun(template, config, ['not-a-service'], commit, 'test', dispatcher));
 reject(() => makeFanoutRun(template, config, [selected[0], selected[0]], commit, 'test', dispatcher));

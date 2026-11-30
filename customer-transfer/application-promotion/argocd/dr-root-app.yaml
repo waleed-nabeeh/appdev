@@ -18,10 +18,9 @@ spec:
     syncOptions:
     - CreateNamespace=true
     - ApplyOutOfSyncOnly=true
-  # Clear the old single source during migration to external Helm values.
-  source: null
-  sources:
-  - repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+  sources: null
+  source:
+    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
     targetRevision: dr
     path: dr
     helm:
@@ -36,8 +35,5 @@ spec:
       - apps/drupal.yaml
       - apps/rdi.yaml
       - apps/config-maps.yaml
-      - "$promotion/app-chart/dr-backend.yaml"
-      - "$promotion/app-chart/dr-frontend.yaml"
-  - repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
-    targetRevision: dev
-    ref: promotion
+      - apps/backend.yaml
+      - apps/frontend.yaml

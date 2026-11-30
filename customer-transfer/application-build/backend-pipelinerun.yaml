@@ -18,4 +18,4 @@ spec:
     tasks: 19m0s
   params:
   - name: services
-    value: acl-service,administration-service,audit-logging-service,core-service,identity-service,language-service,document-service,event-service,notification-service,request-service,stakeholder-service,applicant-service,visitvisa-service,realtime-service
+    value: acl-service,gateway-service,administration-service,audit-logging-service,core-service,identity-service,language-service,document-service,event-service,notification-service,request-service,stakeholder-service,applicant-service,visitvisa-service,realtime-service,payment-service,authserver-service

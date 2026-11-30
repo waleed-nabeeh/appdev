@@ -143,7 +143,7 @@ if (require.main === module) {
     }
     const targetPaths = Object.fromEntries(config.targets.map(t => [t.name, safePath(t.file)]));
     check(new Set([config.sourceFile, ...config.targets.map(t => t.file)]).size === config.targets.length + 1, 'Source and target files must be distinct');
-    safePath(config.sourceFile);
+    if (!config.sourceRevision || config.sourceRevision === config.targets[0].revision) safePath(config.sourceFile);
     const source = read('/work/approved-source.yaml');
     const targets = Object.fromEntries(Object.entries(targetPaths).map(([name, filename]) => [name, read(filename)]));
     if (process.env.ACTION === 'plan') {
@@ -153,7 +153,7 @@ if (require.main === module) {
       fs.writeFileSync('/work/plan.json', JSON.stringify(plan));
       fs.writeFileSync('/work/images.tsv', plan.entries.map(e => [e.service, e.repository, e.tag].join('\t')).join('\n') + '\n');
       fs.writeFileSync('/work/targets.txt', config.targets.map(t => t.file).join('\n') + '\n');
-      fs.writeFileSync('/work/watched.txt', [config.sourceFile, ...config.targets.map(t => t.file)].join('\n') + '\n');
+      fs.writeFileSync('/work/watched.txt', [...(!config.sourceRevision || config.sourceRevision === config.targets[0].revision ? [config.sourceFile] : []), ...config.targets.map(t => t.file)].join('\n') + '\n');
       if (process.env.EMIT_PLAN_RESULTS === 'true') {
         fs.writeFileSync('/tekton/results/services', plan.entries.map(e => e.service).join(','));
         fs.writeFileSync('/tekton/results/images', images);

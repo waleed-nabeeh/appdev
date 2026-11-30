@@ -12,9 +12,9 @@ Use the same `values.yaml` and Helm release as application builds. It enables:
 ```yaml
 versioning:
   enabled: true
-  repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
-  revision: ocp
-  directory: versioning
+  repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/uvisa-versioning
+  revision: master
+  directory: environments/preprod
   environment: preprod
   initialVersion: 1.0.0
   createTags: true
@@ -22,18 +22,27 @@ versioning:
   apiVersion: "6.0"
 ```
 
-The first new service version is **1.0.0-rc.1**, explicitly approved by the user.
-The first product snapshot is independently **1.0.0-rc.1**. Existing supported
-records take precedence over that seed; incompatible records fail without being
-overwritten. The old `uvisa-versioning` repository is a read-only reference; its
-historical versions are not automatically imported into the new series.
+Version records are written to `uvisa-versioning/master`, beneath
+`environments/preprod/`. Its existing sibling environment/product/snapshot records
+are preserved. The new nested structure includes `state.yaml`, `environments/`,
+`product/`, `runs/` and `releaseNotes/`, using the existing pipeline schema.
 
-`versioning.environment` selects the version lineage: dev/alpha, test/beta,
-preprod/rc. It does not change source branches or GitOps destinations. The current
-customer build argument `env=dev`, backend/frontend source `test`, GitOps branch
-**dev**, `pre-` application keys, and registry paths are
-preserved. Metadata is written only to **ocp**. Do not enable another lifecycle
-until its source/build/GitOps mappings are separately configured and reviewed.
+For a service without a counter, the configured baseline reads its existing
+`pre-*` image in `argocd/pre-production/pre-production/apps/{backend,frontend}.yaml`.
+A valid RC tag is used as a floor, so `1.4.0-rc.9` reserves at least `1.4.0-rc.10`.
+No historical source commit or successful build is invented. Legacy SHA tags use
+initial seed `1.0.0-rc.1`; existing reservation counters take precedence. This floor
+covers deployed RC tags, not all unpublished historical registry tags. Ensure those
+do not occupy the next version before the migration build. Concurrent reservations
+still use compare-and-swap updates on master. Existing new-format state is reused.
+Missing or mismatched Application entries fail before building.
+
+Sources are `UnifiedVisaPlatform.Backend` and `UnifiedVisaPlatform.Frontend`, branch
+`preprod`. GitOps builds write only `argocd/pre-production` values. Build argument
+`env=dev` remains unchanged. Version lineage remains preprod/rc; product snapshots
+start independently from `initialVersion`. A successful build records source URL,
+source SHA, image versions/digests and GitOps commit. Older RedHat_HelmCharts/ocp
+records are not modified or silently imported across repository histories.
 
 Leave the UI `image-tag` parameter empty. Manual tags and alternate source URLs
 are rejected while automatic versioning is enabled. Other chart installations
@@ -168,7 +177,7 @@ oc -n devops get tasks backend-version-reserve backend-version-complete \
    empty. Check the actual `backend-build-fanout-...` run, not only the launcher.
 2. Confirm reservation, image tag `1.0.0-rc.1` for a new ACL lineage, normal scan/
    gate/sign stages, and only `pre-acl-service` changed in the GitOps file on dev.
-3. Check `ocp` for initialized environments, ACL record, product snapshot, notes
+3. Check `uvisa-versioning/master` for initialized environments, ACL record, product snapshot, notes
    and metadata Git tag. The recorded digest must match the build result.
 4. Start `application-frontend-build` with `services=admin-portal`; confirm its
    first tag is `1.0.0-rc.1` and the product snapshot still includes the ACL record.

@@ -16,7 +16,7 @@ function rootPlan(root, input, target) {
     const expected = input.config.argo?.rootSources?.[input.environment];
     check(expected && chart.repoURL === expected.repository && branch(chart.targetRevision) === branch(expected.revision) && chart.path === expected.path,
       'Argo root chart source differs from the configured repository, branch or path');
-    check(valuesSource.repoURL === input.repository && branch(valuesSource.targetRevision) === branch(input.branch), 'Argo external values source must track RedHat_HelmCharts/dev');
+    check(valuesSource.repoURL === input.repository && branch(valuesSource.targetRevision) === branch(input.branch), 'Argo external values source must track the configured GitOps repository and branch');
     const marker = '$' + valuesSource.ref + '/';
     values = (chart.helm.valueFiles || []).filter(file => file.startsWith(marker)).map(file => path.normalize(file.slice(marker.length)));
     const chartRevision = root.status?.sync?.revisions?.[chartIndex] || root.status?.sync?.revision;
@@ -47,6 +47,7 @@ async function deploy(api, input, sleep, now, yaml = require('./vendor/js-yaml.j
   const enabled = String(input.enabled ?? 'true');
   check(['true', 'false'].includes(enabled), 'sync-argocd must be true or false');
   if (enabled === 'false') return input.action === 'validate' ? 'gitops-only-validated' : 'gitops-updated';
+  input = {...input, branch: input.config.targets.find(t => t.name === input.environment)?.revision || input.branch};
   input = {...input, namespace: input.namespace || input.config.argo?.namespace, root: input.root || input.config.argo?.roots?.[input.environment]};
   check(name(input.namespace) && input.namespace.length <= 63 && !input.namespace.includes('.') && name(input.root), 'Provide argo-namespace and argo-root-application');
   const target = input.config.targets.find(t => t.name === input.environment);

@@ -41,6 +41,15 @@ module.exports = (async () => {
   assert.equal(buildType([{message: 'Merged PR 12: feat(api): add endpoint'}, {message: 'fix: correct validation'}]), 'MINOR');
   assert.equal(buildType([{message: 'feat!: remove endpoint'}]), 'MAJOR');
   assert.equal(buildType([{message: 'fix: x\n\nBREAKING CHANGE: changed schema'}]), 'MAJOR');
+  const seeded = new Store(); seeded.baseline = async () => '1.4.0-rc.9';
+  const baselineConfig = {...config, versioning:{...config.versioning, baseline:{enabled:true}}};
+  const seededRecord = await execute(seeded, baselineConfig, input, 'reserve');
+  assert.equal(seededRecord.versions['acl-service'].version, '1.4.0-rc.10', 'New counters must exceed deployed RC tags');
+  assert(!seeded.files['versioning/environments/preprod/acl-service.yaml'], 'Baseline must not invent a successful build');
+  const nextSeeded = await execute(seeded, baselineConfig, {...input,runId:'next',runName:'next'}, 'reserve');
+  assert.equal(nextSeeded.versions['acl-service'].version, '1.4.0-rc.11', 'Reservations must remain monotonic before first success');
+  const legacyBaseline = new Store(); legacyBaseline.baseline=async()=> 'abcdef12';
+  assert.equal((await execute(legacyBaseline,baselineConfig,input,'reserve')).versions['acl-service'].version,'1.0.0-rc.1');
   const store = new Store(); store.conflicts = 2;
   const reserved = await execute(store, config, input, 'reserve');
   assert.equal(reserved.versions['acl-service'].version, '1.0.0-rc.1');
@@ -107,6 +116,9 @@ module.exports = (async () => {
         let result;
         if (url.pathname.endsWith('/refs') && options.method === 'POST') result = {value: [{success: true}]};
         else if (url.pathname.endsWith('/refs')) result = {value: url.searchParams.get('filter').startsWith('heads/') ? [{name: 'refs/heads/ocp', objectId: commit}] : []};
+        else if (url.pathname.endsWith('/items') && url.searchParams.get('versionDescriptor.versionType') === 'branch') {
+          result = {content:yaml.dump({'argocd-applications':{applications:{'pre-acl-service':{overrideValues:{image:{repository:config.imageRepository+'/acl-service',tag:'2.0.0-rc.8'}}}}}})};
+        }
         else if (url.pathname.endsWith('/items')) { response.statusCode = 404; result = {}; }
         else if (url.pathname.endsWith('/commits') && url.searchParams.has('searchCriteria.itemPath')) result = {value: [{commitId: gitops}]};
         else if (url.pathname.endsWith('/commits')) result = {value: [{commitId: commit, comment: 'fix: ACL correction'}]};
@@ -117,6 +129,12 @@ module.exports = (async () => {
     return req;
   }};
   const adapter = azureStore(config, fs, https, yaml, 'https://user:fixture-pat@azure.example');
+  const baselineAdapter = azureStore({...config,versioning:{...config.versioning,baseline:{enabled:true,repository:config.sourceUrl,revision:'pre-production',applicationPrefix:'pre-',files:{backend:'pre-production/apps/backend.yaml'}}}},fs,https,yaml,'https://user:fixture-pat@azure.example');
+  assert.equal(await baselineAdapter.baseline('acl-service'),'2.0.0-rc.8');
+  await assert.rejects(baselineAdapter.baseline('core-service'),/Missing or mismatched/);
+  const baselineRequest = requests.at(-1);
+  assert(baselineRequest.url.includes('versionDescriptor.version=pre-production'));
+  requests.length=0;
   assert.equal(await adapter.head(), commit);
   assert.equal(await adapter.read('versioning/state.yaml', commit), null);
   assert(await adapter.commit(commit, {'versioning/state.yaml': {schemaVersion: 1}}, 'reserve'));

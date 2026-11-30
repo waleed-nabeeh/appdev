@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
+case "${TARGET_ENVIRONMENT:-both}" in
+  prod) GITOPS_BRANCH=${GITOPS_PROD_BRANCH:-$GITOPS_BRANCH} ;;
+  dr) GITOPS_BRANCH=${GITOPS_DR_BRANCH:-$GITOPS_BRANCH} ;;
+esac
 cd /work/repo
+if [ -n "${GITOPS_SOURCE_BRANCH:-}" ] && [ "$GITOPS_SOURCE_BRANCH" != "$GITOPS_BRANCH" ]; then
+  git fetch origin "refs/heads/$GITOPS_SOURCE_BRANCH"
+  git merge-base --is-ancestor "$(cat /work/source-commit)" FETCH_HEAD || { echo 'Source branch history changed' >&2; exit 1; }
+  git diff --quiet "$(cat /work/source-commit)" FETCH_HEAD -- "$SOURCE_FILE" || { echo 'Preproduction values changed; start a new promotion' >&2; exit 1; }
+fi
 git config user.name 'Tekton Pipeline'
 git config user.email 'pipeline@customer.invalid'
 while IFS= read -r filename; do git add -- "$filename"; done < /work/targets.txt

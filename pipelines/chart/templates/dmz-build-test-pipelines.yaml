@@ -1,4 +1,4 @@
-{{- if .Values.remoteBuild.enabled }}
+{{- if and .Values.remoteBuild.enabled .Values.remoteBuild.smokeTestsEnabled }}
 {{- $root := . }}
 {{- range $scope := list "backend" "frontend" }}
 {{- $frontend := eq $scope "frontend" }}

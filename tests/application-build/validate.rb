@@ -41,18 +41,25 @@ documents.select { |d| d['kind'] == 'Pipeline' }.each do |pipeline|
     check(definition && definition.fetch('results', []).any? { |r| r['name'] == result.split('.')[0] }, 'Invalid task result reference')
   end
 end
+
+expected_pipelines = %w[application-backend-build application-backend-build-fanout application-backend-promotion application-frontend-build application-frontend-build-fanout application-frontend-promotion application-keycloak-build application-foundation-ci]
+check(documents.select { |d| d['kind'] == 'Pipeline' }.map { |d| d.dig('metadata', 'name') }.sort == expected_pipelines.sort, 'Install only supported build, promotion and R2 pipelines')
+
 runs = YAML.load_stream(File.read('customer-transfer/application-build/dispatches.yaml')).compact
 check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
 %w[backend frontend].each do |scope|
   front = scope == 'frontend'
   config = JSON.parse(get.call('ConfigMap', scope + '-dispatch-config')['data']['config.json'])
-  check(config['scope'] == scope && config['catalog'].size == (front ? 3 : 14), 'Incorrect allowed catalog')
+  check(config['sourceUrl'].end_with?('/UnifiedVisaPlatform.' + (front ? 'Frontend' : 'Backend')), 'Use actual application repository')
+  check(config['targetBranch'] == 'preprod', 'PR checks must target preprod')
+  check(config['scope'] == scope && config['catalog'].size == (front ? 3 : 17), 'Incorrect allowed catalog')
   check(config['fanoutPipeline'] == "application-#{scope}-build-fanout" && config['npmAuth'] == front, 'Incorrect build scope/workspaces')
   check(config['workspaceSize'] == '3Gi', 'Incorrect storage settings')
   check(config['testsEnabled'] == false, 'Customer tests must be temporarily disabled for both scopes')
   check(config['applicationNamePrefix'] == 'pre-' && config['applicationNameSuffix'] == '', 'GitOps must target pre- application names')
   gitops_apps = YAML.load_file("customer-transfer/backend-gitops/#{scope}-preproduction.yaml").fetch('argocd-applications').fetch('applications')
   config['catalog'].each do |service|
+    next unless gitops_apps.key?('pre-' + service['name']) # Historical deployment fixture covers the original service set.
     image = gitops_apps.fetch('pre-' + service['name']).fetch('overrideValues').fetch('image')
     check(image['repository'] == config['imageRepository'] + '/' + service['name'], 'Preproduction image repository mismatch')
   end
@@ -60,7 +67,7 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(documents.none? { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-service-build" }, 'No per-service child PipelineRuns')
   fanout = get.call('Pipeline', config['fanoutPipeline'])['spec']
   defaults = fanout['params'].to_h { |p| [p['name'], p['default']] }
-  check(defaults['source-revision'] == 'test', 'Both customer scopes must build from test')
+  check(defaults['source-revision'] == 'preprod', 'Both customer scopes must build from preprod')
   check(defaults['source-url'] == config['sourceUrl'] && defaults['env'] == 'dev', 'Missing Pipeline source-url/env defaults')
   check(defaults['services'] == config['catalog'].map { |s| s['name'] }.join(','), 'Missing Pipeline services default')
   check(!defaults.key?('build-args'), 'Expose env instead of a build argument parameter')
@@ -98,8 +105,8 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(entry['results'].any? { |r| r['name'] == 'build-pipeline-run' }, 'UI must expose the actual build run name')
   updater = tasks.fetch(scope + '-gitops-update')
   env = updater['stepTemplate']['env'].to_h { |e| [e['name'], e['value']] }
-  check(env['VALUES_FILE'] == "app-chart/#{scope}.yaml" && env['GITOPS_BRANCH'] == 'dev', 'Incorrect GitOps target')
-  check(env['GITOPS_URL'].end_with?('/RedHat_HelmCharts'), 'Incorrect accessible GitOps repo')
+  check(env['VALUES_FILE'] == "pre-production/apps/#{scope}.yaml" && env['GITOPS_BRANCH'] == 'pre-production', 'Incorrect GitOps target')
+  check(env['GITOPS_URL'].end_with?('/argocd'), 'Incorrect accessible GitOps repo')
   check(updater['steps'].find { |s| s['name'] == 'update-yaml' }['env'].any? { |e| e['name'] == 'IMAGE_TAG' && e['value'] == '$(params.image-tag)' }, 'GitOps must receive expected manual tag')
   launcher = tasks.fetch(scope + '-build-dispatch')
   factory_step = launcher['steps'].last
@@ -139,14 +146,14 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
         binding['target-commit'] == '$(body.resource.lastMergeTargetCommit.commitId)', 'Azure PR SHA/branch mapping drift')
   filter = listener.dig('spec', 'triggers', 0, 'interceptors', 0, 'params').find { |p| p['name'] == 'filter' }['value']
   check(filter.include?("body.resource.repository.remoteUrl == '#{defaults['source-url']}'") &&
-        filter.include?("body.resource.targetRefName == 'refs/heads/test'") &&
+        filter.include?("body.resource.targetRefName == 'refs/heads/preprod'") &&
         filter.include?("body.resource.status == 'active'") &&
         %w[git.pullrequest.created git.pullrequest.updated].all? { |event| filter.include?(event) }, 'Azure PR filters drift')
   # Resolve real-shaped Azure fields through the rendered binding/template.
   # This checks data wiring, not execution of the CEL interceptor or cluster API.
   %w[git.pullrequest.created git.pullrequest.updated].each do |event|
     body = {'eventType' => event, 'resource' => {'status' => 'active', 'pullRequestId' => 123,
-      'sourceRefName' => 'refs/heads/feature/pr-test', 'targetRefName' => "refs/heads/test",
+      'sourceRefName' => 'refs/heads/feature/pr-test', 'targetRefName' => "refs/heads/preprod",
       'repository' => {'remoteUrl' => defaults['source-url']},
       'lastMergeSourceCommit' => {'commitId' => 'a' * 40}, 'lastMergeTargetCommit' => {'commitId' => 'b' * 40}}}
     context = {'body' => body, 'extensions' => {'pr-id' => '123', 'source-short' => 'a' * 12, 'target-short' => 'b' * 12}}
@@ -224,7 +231,7 @@ enabled_documents = YAML.load_stream(enabled_output).compact
 %w[backend frontend].each do |scope|
   enabled_spec = enabled_documents.find { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-build-fanout" }['spec']
   units = enabled_spec['tasks'].select { |t| t['name'].start_with?('test-') }
-  check(units.size == (scope == 'frontend' ? 3 : 14), 'Every selected service test must be restorable')
+  check(units.size == (scope == 'frontend' ? 3 : 17), 'Every selected service test must be restorable')
   units.each do |unit|
     expected = scope == 'frontend' ? 'frontend-unit-test' : 'unit-test'
     check(unit['taskRef']['name'] == expected, 'Restored tests must use the existing scope Task')

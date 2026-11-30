@@ -119,6 +119,13 @@ async function execute(store, config, input, action) {
             state.counters[envKey][serviceKey] ||= existing.version;
           }
         }
+        if (!state.counters[envKey][serviceKey] && v.baseline?.enabled) {
+          const baseline = await store.baseline(name);
+          if (baseline && /^\d+\.\d+\.\d+-rc\.\d+$/.test(baseline)) {
+            parse(baseline);
+            state.counters[envKey][serviceKey] = baseline;
+          }
+        }
         const previous = state.counters[envKey][serviceKey];
         const successful = state.services[envKey][serviceKey];
         const commits = v.bump === 'AUTO' && successful?.commitId && successful.commitId !== input.sourceCommit ?
@@ -251,7 +258,7 @@ function azureStore(config, fs, https, yaml, credentials) {
     async head() {
       const refs = await request(v.repository, 'GET', '/refs', {filter: 'heads/' + v.revision});
       const ref = refs.value.find(r => r.name === 'refs/heads/' + v.revision);
-      check(ref && sha(ref.objectId), 'Versioning branch does not exist; create/review ocp before running');
+      check(ref && sha(ref.objectId), 'Versioning branch does not exist; create/review ' + v.revision + ' before running');
       return ref.objectId;
     },
     async read(path, head) {
@@ -281,6 +288,22 @@ function azureStore(config, fs, https, yaml, credentials) {
         if ([400, 409, 412].includes(error.status) && await this.head() !== head) return false;
         throw error;
       }
+    },
+    async baseline(service) {
+      const baseline = v.baseline;
+      const filename = baseline.files?.[config.scope];
+      check(filename && baseline.repository && baseline.revision, 'Incomplete GitOps version baseline configuration');
+      const cacheKey = 'baseline:' + config.scope;
+      if (!versions.has(cacheKey)) {
+        const item = await request(baseline.repository, 'GET', '/items', {path: '/' + filename, includeContent: true,
+          'versionDescriptor.version': baseline.revision, 'versionDescriptor.versionType': 'branch'});
+        check(typeof item.content === 'string', 'GitOps baseline has no content');
+        versions.set(cacheKey, yaml.load(item.content, {schema: yaml.JSON_SCHEMA, maxDepth: 100}));
+      }
+      const app = versions.get(cacheKey)?.['argocd-applications']?.applications?.[(baseline.applicationPrefix || '') + service];
+      check(app?.overrideValues?.image?.repository === config.imageRepository + '/' + service && typeof app.overrideValues.image.tag === 'string',
+        'Missing or mismatched preprod GitOps baseline for ' + service + '; onboard its application values first');
+      return app.overrideValues.image.tag;
     },
     async sourceCommit(repository, commit) { await request(repository, 'GET', '/commits/' + commit); },
     async tag(name, path) {

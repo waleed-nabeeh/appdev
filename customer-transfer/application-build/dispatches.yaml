@@ -15,15 +15,15 @@ spec:
   timeout: 20m0s
   params:
   - name: services
-    value: "acl-service,administration-service,audit-logging-service,core-service,identity-service,language-service,document-service,event-service,notification-service,request-service,stakeholder-service,applicant-service,visitvisa-service,realtime-service"
+    value: "acl-service,gateway-service,administration-service,audit-logging-service,core-service,identity-service,language-service,document-service,event-service,notification-service,request-service,stakeholder-service,applicant-service,visitvisa-service,realtime-service,payment-service,authserver-service"
   - name: source-url
-    value: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_UnifiedVisaPlatform.Backend
+    value: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
   - name: env
     value: dev
   - name: selection-mode
     value: manual
   - name: source-revision
-    value: test
+    value: preprod
   - name: source-commit
     value: ''
   workspaces:
@@ -48,13 +48,13 @@ spec:
   - name: services
     value: "admin-portal,applicant-portal,operational-portal"
   - name: source-url
-    value: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_UnifiedVisaPlatform.Frontend
+    value: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
   - name: env
     value: dev
   - name: selection-mode
     value: manual
   - name: source-revision
-    value: pre-prod
+    value: preprod
   - name: source-commit
     value: ''
   workspaces:

@@ -43,6 +43,7 @@ spec:
           git -C "$(workspaces.source.path)/source" fetch --depth=1 origin "$(params.commit)"
           git -C "$(workspaces.source.path)/source" checkout --detach FETCH_HEAD
         fi
+{{- if or .Values.legacyPipelines.enabled .Values.frontendPr.enabled }}
 ---
 apiVersion: tekton.dev/v1
 kind: Task
@@ -158,6 +159,7 @@ spec:
         printf '%s' "$RUN_OPERATIONAL" > "$(results.run-operational-portal.path)"
         echo "Selected lanes: admin=$RUN_ADMIN applicant=$RUN_APPLICANT operational=$RUN_OPERATIONAL"
       workingDir: $(workspaces.source.path)
+{{- end }}
 ---
 apiVersion: tekton.dev/v1
 kind: Task
@@ -526,6 +528,7 @@ spec:
               expirationSeconds: 600
   workspaces:
     - name: registry-auth
+{{- if or .Values.legacyPipelines.enabled (not .Values.applicationBuild.singleRun) }}
 ---
 apiVersion: tekton.dev/v1
 kind: Task
@@ -818,3 +821,5 @@ spec:
         git diff --cached --quiet && exit 0
         git commit -m "Update application image to $(params.image-digest)"
         git push origin "HEAD:$(params.revision)"
+
+{{- end }}

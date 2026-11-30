@@ -1,3 +1,6 @@
+legacyPipelines:
+  enabled: false
+
 serviceAccount:
   name: pipeline
 
@@ -202,6 +205,7 @@ foundationCi:
 
 # Only image build/push runs on the VM; all other stages stay on Hub.
 remoteBuild:
+  smokeTestsEnabled: false
   enabled: false
   useForApplicationBuilds: false
   frontendDiagnosticImage: ""

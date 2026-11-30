@@ -54,6 +54,13 @@ module.exports=(async()=>{
     assert.deepEqual(f.patches[0].body.operation.sync.resources,[{group:'argoproj.io',kind:'Application',namespace:'openshift-gitops',name:environment+'-acl-service'}]);
   }
   for (const environment of ['prod','dr']) {
+    const cross = fixture(environment);
+    const branch = environment === 'prod' ? 'production' : 'dr';
+    cross.docs[environment+'-root'].spec.source.targetRevision = branch;
+    const configured = {...config, targets:config.targets.map(t=>({...t,revision:t.name==='prod'?'production':'dr'}))};
+    assert.equal(await cross.run({config:configured,branch:'pre-production'}),'synced-healthy', 'Sync must use selected target branch, not source branch');
+  }
+  for (const environment of ['prod','dr']) {
     const multi=fixture(environment,{multi:true});
     assert.equal(await multi.run({action:'validate',namespace:'',root:'',revision:''}),'validated');
     assert.equal(await multi.run({namespace:'',root:''}),'synced-healthy');

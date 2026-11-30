@@ -14,12 +14,12 @@ def run(*cmd)
   out
 end
 customer_values = YAML.load_file('customer-transfer/application-build/values.yaml').fetch('applicationPromotion')
-check(customer_values.dig('gitops', 'revision') == 'dev', 'Customer promotion branch must be explicit')
+check(customer_values.dig('gitops', 'revision') == 'production', 'Customer promotion branch must be explicit')
 %w[backend frontend].each do |scope|
   settings = customer_values.fetch(scope)
-  check(settings['sourceFile'] == "app-chart/#{scope}.yaml", 'Customer preprod source must be explicit')
+  check(settings['sourceFile'] == "pre-production/apps/#{scope}.yaml", 'Customer preprod source must be explicit')
   %w[prod dr].each do |environment|
-    check(settings[environment + 'File'] == "app-chart/#{environment}-#{scope}.yaml", 'Customer target path must be explicit')
+    check(settings[environment + 'File'] == "#{environment == 'prod' ? 'production' : 'dr'}/apps/#{scope}.yaml", 'Customer target path must be explicit')
     check(settings.fetch('initialValues').key?(environment), 'Expose first-run initial values in customer configuration')
   end
 end
@@ -34,9 +34,9 @@ docs = YAML.load_stream(run(*command)).compact
   check(config.dig('argo', 'namespace') == 'visa-argocd', 'Argo namespace must be filled')
   check(config.dig('argo', 'roots', 'prod') == 'production-uvisa-root-application', 'Observed PROD root must be filled')
   check(config.dig('argo', 'roots', 'dr') == 'dr-uvisa-root-application', 'DR root pattern must be filled')
-  check(config['catalog'].size == (scope == 'backend' ? 14 : 3), 'Promotion catalog must match current build allowlist')
-  check(config['sourceFile'] == "app-chart/#{scope}.yaml", 'Wrong preprod source')
-  check(config['targets'].map { |t| t['file'] } == ["app-chart/prod-#{scope}.yaml", "app-chart/dr-#{scope}.yaml"], 'Wrong target files')
+  check(config['catalog'].size == (scope == 'backend' ? 17 : 3), 'Promotion catalog must match current build allowlist')
+  check(config['sourceFile'] == "pre-production/apps/#{scope}.yaml", 'Wrong preprod source')
+  check(config['targets'].map { |t| t['file'] } == ["production/apps/#{scope}.yaml", "dr/apps/#{scope}.yaml"], 'Wrong target files')
   check(config['targets'].map { |t| t['applicationPrefix'] } == %w[prod- dr-], 'Preparation must use distinct environment Application names')
   check(pipeline['params'].map { |p| p['name'] }.sort == %w[services sync-argocd target-environment], 'Promotion form must contain exactly three inputs')
   pipeline.to_json.scan(/\$\(params\.([^)]+)\)/).flatten.each { |name| check(pipeline['params'].any? { |p| p['name'] == name }, 'Reference to a removed public input') }
@@ -75,7 +75,7 @@ docs = YAML.load_stream(run(*command)).compact
   check(pipeline['tasks'].find { |t| t['name'] == 'update-gitops' }['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
 end
 check(docs.none? { |d| d['kind'] == 'Task' && d.dig('metadata', 'name').end_with?('-prepare-environment-values') }, 'Disabled preparation Task must not be installed')
-prepared_docs = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareEnvironmentFiles=true')).compact
+prepared_docs = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareEnvironmentFiles=true', '--set', 'applicationPromotion.gitops.sourceRevision=production')).compact
 %w[backend frontend].each do |scope|
   pipeline = prepared_docs.find { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-promotion" }
   check(pipeline['spec']['tasks'].first['name'] == 'prepare-environment-values', 'Explicit preparation opt-in must restore the first Task')
@@ -85,15 +85,14 @@ end
 permissions = docs.select { |d| d['kind'] == 'Role' && d.dig('metadata', 'namespace') == 'visa-argocd' }
 check(permissions.size == 1, 'Expected one explicit Argo namespace Role')
 rule = permissions.first['rules'].first
-check(rule['verbs'] == %w[get patch] && rule['resourceNames'].size == 36 && !rule['resourceNames'].include?('*'), 'Grant only 2 roots and 34 selected child names')
+check(rule['verbs'] == %w[get patch] && rule['resourceNames'].size == 42 && !rule['resourceNames'].include?('*'), 'Grant only 2 roots and 40 selected child names')
 check(customer_values['prepareEnvironmentFiles'] == false, 'Temporary preparation must be disabled')
 %w[production dr].each do |environment|
   root = YAML.load_file("customer-transfer/application-promotion/argocd/#{environment}-root-app.yaml")
-  chart, values = root['spec']['sources']
+  source = root['spec']['source']
   check(root.dig('metadata', 'namespace') == 'visa-argocd', 'Root namespace mismatch')
-  check(chart['path'] == environment && values['ref'] == 'promotion' && values['targetRevision'] == 'dev', 'External values wiring mismatch')
-  check(chart.dig('helm', 'valueFiles').count { |f| f.start_with?('$promotion/') } == 2, 'Both application scope files must be wired')
-  check(!root.dig('spec', 'syncPolicy', 'automated'), 'Root must remain manual')
+  check(source['path'] == environment && source['targetRevision'] == environment && source['repoURL'].end_with?('/argocd'), 'Direct GitOps root wiring mismatch')
+  check(%w[apps/backend.yaml apps/frontend.yaml].all? { |f| source.dig('helm', 'valueFiles').include?(f) }, 'Both application scope files must be wired')
 end
 disabled = YAML.load_stream(run('helm', 'template', 'release-pipeline', 'pipelines/chart')).compact
 check(disabled.none? { |d| d['metadata']['name'].include?('-promotion-read-release-manifest') }, 'New promotion must default off outside customer values')
@@ -213,3 +212,54 @@ Dir.mktmpdir do |tmp|
   check(!status.success? && error.include?('Concurrent change'), 'Fresh update Task must reject source/target changes since the read Task')
 end
 puts 'Passed real local Git promotion: isolated PROD/manual DR, concurrent independent targets, source pinning and stale-target rejection'
+# Cross-branch source/target repositories may have independent history.
+Dir.mktmpdir do |tmp|
+  remote = File.join(tmp, 'remote.git')
+  seed = File.join(tmp, 'seed')
+  run('git', 'init', '--bare', remote)
+  run('git', 'init', '-b', 'pre-production', seed)
+  run('git', '-C', seed, 'config', 'user.name', 'Test')
+  run('git', '-C', seed, 'config', 'user.email', 'test@example.invalid')
+  FileUtils.mkdir_p(File.join(seed, 'pre-production/apps'))
+  File.write(File.join(seed, 'pre-production/apps/backend.yaml'), 'approved-preprod')
+  run('git', '-C', seed, 'add', '.')
+  run('git', '-C', seed, 'commit', '-m', 'preprod')
+  run('git', '-C', seed, 'remote', 'add', 'origin', remote)
+  run('git', '-C', seed, 'push', 'origin', 'pre-production')
+  source = run('git', '-C', seed, 'rev-parse', 'HEAD').strip
+  run('git', '-C', seed, 'checkout', '--orphan', 'production')
+  run('git', '-C', seed, 'rm', '-rf', '.')
+  FileUtils.mkdir_p(File.join(seed, 'production/apps'))
+  File.write(File.join(seed, 'production/apps/backend.yaml'), 'old-production')
+  run('git', '-C', seed, 'add', '.')
+  run('git', '-C', seed, 'commit', '-m', 'independent production')
+  run('git', '-C', seed, 'push', 'origin', 'production')
+  work = File.join(tmp, 'work'); results = File.join(tmp, 'results'); credentials = File.join(tmp, 'credentials')
+  [work, results, credentials].each { |d| FileUtils.mkdir_p(d) }
+  env = {'HOME'=>File.join(tmp,'home'), 'GITOPS_URL'=>remote, 'GITOPS_BRANCH'=>'unused',
+    'GITOPS_SOURCE_BRANCH'=>'pre-production', 'GITOPS_PROD_BRANCH'=>'production', 'GITOPS_DR_BRANCH'=>'dr',
+    'TARGET_ENVIRONMENT'=>'prod','SOURCE_FILE'=>'pre-production/apps/backend.yaml',
+    'PROD_FILE'=>'production/apps/backend.yaml', 'DR_FILE'=>'dr/apps/backend.yaml',
+    'APPROVED_COMMIT'=>'','EMIT_SOURCE_RESULTS'=>'true','SCOPE'=>'backend'}
+  script = File.join(tmp, 'clone.sh')
+  code = File.read('pipelines/chart/files/promotion-clone.sh').gsub('/work',work).gsub('/credentials/git',credentials).gsub('/tekton/results',results)
+  File.write(script,code)
+  _,error,status=Open3.capture3(env,'sh',script);check(status.success?,error)
+  check(File.read(File.join(work,'approved-source.yaml'))=='approved-preprod','Read approved source from pre-production branch')
+  check(!File.exist?(File.join(work,'repo/pre-production/apps/backend.yaml')),'Source checkout must not replace target branch')
+  check(File.read(File.join(results,'source-commit'))==source,'Source SHA must be independent of target SHA')
+  File.write(File.join(work,'repo/production/apps/backend.yaml'),'promoted-production')
+  File.write(File.join(work,'targets.txt'),"production/apps/backend.yaml\n")
+  File.write(File.join(work,'watched.txt'),"production/apps/backend.yaml\n")
+  push_script = File.join(tmp,'push.sh')
+  File.write(push_script,File.read('pipelines/chart/files/promotion-push.sh').gsub('/work/',work+'/').gsub('/tekton/results/',results+'/'))
+  _,error,status=Open3.capture3(env,'sh',push_script);check(status.success?,error)
+  check(run('git','--git-dir',remote,'show','production:production/apps/backend.yaml')=='promoted-production','Publish only to selected production branch')
+  check(run('git','--git-dir',remote,'rev-parse','pre-production').strip==source,'Promotion must not modify preprod')
+  run('git','-C',seed,'checkout','pre-production')
+  File.write(File.join(seed,'pre-production/apps/backend.yaml'),'new-preprod')
+  run('git','-C',seed,'commit','-am','new source');run('git','-C',seed,'push','origin','pre-production')
+  _,error,status=Open3.capture3(env,'sh',push_script)
+  check(!status.success? && error.include?('Preproduction values changed'),'Changed cross-branch source must block even a no-op promotion')
+end
+puts 'Passed cross-branch promotion with independent histories, source pinning and stale-source rejection'

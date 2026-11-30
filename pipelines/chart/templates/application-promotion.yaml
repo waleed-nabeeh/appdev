@@ -1,4 +1,7 @@
 {{- if .Values.applicationPromotion.enabled }}
+{{- if and .Values.applicationPromotion.prepareEnvironmentFiles .Values.applicationPromotion.gitops.sourceRevision (ne .Values.applicationPromotion.gitops.sourceRevision .Values.applicationPromotion.gitops.revision) }}
+{{- fail "Cross-branch promotion requires reviewed target files; temporary environment preparation is not supported" }}
+{{- end }}
 {{- $root := . }}
 {{- range $scope := list "backend" "frontend" }}
 {{- $build := ternary $root.Values.backendBuild $root.Values.frontendRelease (eq $scope "backend") }}
@@ -15,7 +18,7 @@
 {{- $targets := list }}
 {{- range $target := $root.Values.applicationPromotion.targets }}
 {{- if not (has $target.name (list "prod" "dr")) }}{{ fail "Promotion target must be prod or dr" }}{{- end }}
-{{- $targets = append $targets (dict "name" $target.name "applicationPrefix" $target.applicationPrefix "file" (index $settings (printf "%sFile" $target.name))) }}
+{{- $targets = append $targets (dict "name" $target.name "applicationPrefix" $target.applicationPrefix "file" (index $settings (printf "%sFile" $target.name)) "revision" (default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) $target.name))) }}
 {{- end }}
 {{- if ne (len $targets) 2 }}{{ fail "Promotion must include production and DR" }}{{- end }}
 ---
@@ -26,7 +29,7 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 data:
   promotion.json: |
-    {{ dict "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+    {{ dict "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
   backend-dispatch.js: |
 {{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
   promotion-argocd.js: |
@@ -104,6 +107,9 @@ spec:
       - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
       - {name: GITOPS_URL, value: {{ $root.Values.applicationPromotion.gitops.repository | quote }}}
       - {name: GITOPS_BRANCH, value: {{ $root.Values.applicationPromotion.gitops.revision | quote }}}
+      - {name: GITOPS_SOURCE_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision | quote }}}
+      - {name: GITOPS_PROD_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) "prod") | quote }}}
+      - {name: GITOPS_DR_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) "dr") | quote }}}
       - {name: SOURCE_FILE, value: {{ $settings.sourceFile | quote }}}
       - {name: PROD_FILE, value: {{ $settings.prodFile | quote }}}
       - {name: DR_FILE, value: {{ $settings.drFile | quote }}}

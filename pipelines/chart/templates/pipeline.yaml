@@ -1,3 +1,4 @@
+{{- if .Values.legacyPipelines.enabled }}
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
@@ -99,3 +100,5 @@ spec:
         - {name: image-digest, value: $(tasks.build-image.results.image-digest)}
       workspaces:
         - {name: git-credentials, workspace: git-credentials}
+
+{{- end }}

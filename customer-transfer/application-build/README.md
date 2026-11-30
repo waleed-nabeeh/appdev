@@ -4,6 +4,47 @@ Helm chart: `pipelines/chart/`. Release: `release-pipeline`. Namespace: `devops`
 Use this folder's **single values.yaml**; no other overlays or `--set` flags are
 required for the current customer setup.
 
+## Current repository mapping (30 November 2026)
+
+| Purpose | Repository | Branch | Path |
+| --- | --- | --- | --- |
+| Backend source and PR target | UnifiedVisaPlatform.Backend | preprod | service catalog paths |
+| Frontend source and PR target | UnifiedVisaPlatform.Frontend | preprod | service catalog paths |
+| Preprod application values | argocd | pre-production | pre-production/apps/backend.yaml and frontend.yaml |
+| PROD application values | argocd | production | production/apps/backend.yaml and frontend.yaml |
+| Manual DR application values | argocd | dr | dr/apps/backend.yaml and frontend.yaml (assumed DR pattern) |
+| Versioning | uvisa-versioning | master | environments/preprod/ (new pipeline structure beneath this directory) |
+
+Both PR hooks must be configured in the **actual source repositories**, for PR
+created/source-updated events targeting `preprod`. Existing Route names are retained;
+copy each existing Route URL to the corresponding actual repository's service hook.
+Hooks on RedHat_* repositories will no longer pass the repository filter. Conflicts
+remain checked against the live Azure API; multi-service and shared-path selection
+are unchanged. Opening/updating an active clean PR still builds before merge;
+this change does not add reviewer approval or release/* orchestration.
+
+All **17 backend services** and all 3 frontends are enabled. The 3 additions are
+`gateway-service`, `payment-service` and `authserver-service`. Their preprod GitOps
+Application entries, build paths, registry access, Secrets and policy coverage must
+exist. The reservation step fails early if a selected baseline Application is missing.
+The VM retains 14 shared slots: enabling 17 services does not increase VM concurrency.
+The frontend/backend build arguments remain `dev` pending an application-team
+review of certificate selectors and compiled frontend endpoints.
+
+Only eight Pipelines are installed: frontend/backend launchers, their two fanouts,
+their two promotions, Keycloak and Foundation CI. Legacy release/promotion/validation
+Pipelines and DMZ smoke tests are disabled. The DMZ build Task remains required by
+active builds. Helm upgrade removes disabled resources **owned by this release**;
+separately applied validation objects need a separate ownership review. Do not delete
+active PipelineRuns, Secrets, PVCs or shared Tasks as part of this chart cleanup.
+Apply only after active runs have completed. Back up `helm get values` and
+`helm get manifest`; rollback using the previous Helm revision if needed.
+
+Start one backend and one frontend manually after upgrade, then test a clean PR
+in each actual repo. Test a two-service change, a shared-directory change and a
+conflicting PR before running the complete service set. Local validation does not
+prove repository permissions, Azure service-hook delivery or Argo application health.
+
 The customer values enable **DMZ image builds for the full frontend/backend
 workflows** (`remoteBuild.useForApplicationBuilds: true`). Clone, RHACS
 scan/policy gate, signing and GitOps updates stay on Hub. Backend and frontend
@@ -19,7 +60,7 @@ feeds, registry/CDN downloads and conditional installer endpoints by source.
 ### Backend NuGet configuration transfer
 
 Copy this folder's `NuGet.Config` to the root of the backend source repository
-on branch `test`, review and commit it there, then start a fresh build. Adding it
+on branch `preprod`, review and commit it there, then start a fresh build. Adding it
 to appdev alone does not change application restores. It enables the internal
 `MofaNuget@Local` feed and direct nuget.org access alongside the existing ABP
 endpoint, and limits requests to four per source per NuGet process. Both the
@@ -62,7 +103,7 @@ user credentials config. The account must have feed access and the PAT must
 have Packaging Read scope (confirmed by the user for this test).
 
 After pulling appdev, apply Helm, retain the prepared credential-free
-`NuGet.Config` in backend `test`, and start a fresh ACL build. No new OpenShift
+`NuGet.Config` in backend `preprod`, and start a fresh ACL build. No new OpenShift
 Secret, backend Dockerfile edit or manual VM setup is needed. Existing smoke
 PipelineRuns do not bind `nuget-auth`; use the full backend entry for this test.
 
@@ -82,7 +123,7 @@ and build Tasks are unchanged; no Dockerfile changes are needed.
 ## Release 1 frontend/backend versioning
 
 The customer values now enable automatic service versioning. Leave `image-tag`
-empty. New preprod service records start at **1.0.0-rc.1**, as approved; subsequent
+empty. New service counters continue above existing preprod RC tags where present; otherwise the seed is **1.0.0-rc.1**. Subsequent
 runs reserve versions before building and record successful artifacts after the
 GitOps commit. Metadata is maintained on **RedHat_HelmCharts/ocp** under
 `versioning/`; deployment values remain on **RedHat_HelmCharts/dev**.
