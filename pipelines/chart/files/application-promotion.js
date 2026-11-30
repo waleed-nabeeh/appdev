@@ -62,7 +62,6 @@ function makePlan(source, targets, config, selection) {
     const key = config.sourcePrefix + service;
     const image = sourceApps[key]?.overrideValues?.image;
     const repository = config.imageRepository + '/' + service;
-    check(image?.tag !== 'initial', 'Preprod image is not built yet: ' + key + '; run the preprod build before promotion');
     check(image && image.repository === repository && validTag(image.tag) && !image.digest, 'Invalid preproduction image: ' + key);
     const destinations = config.targets.map(t => {
       const name = t.applicationPrefix + service;

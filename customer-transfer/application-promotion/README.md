@@ -1,3 +1,8 @@
+Promotion accepts SHA, RC and custom tags, including `initial`, provided registry
+tag syntax is valid. Naming alone is not evidence of build success or failure.
+The registry digest resolution, signature verification and tag-movement checks
+remain mandatory. A nonexistent or unsigned image still fails promotion.
+
 Preparation is now **disabled** in customer values. After Helm upgrade, both
 promotion pipelines start with `validate-deployment`; preparation Tasks and their
 automatic initial-build step are absent. Preprod builds are started through the
@@ -19,7 +24,8 @@ Preprod and PROD files must already exist. Preprod definitions are committed fir
 then PROD in a separate Git commit. A later failure does not undo preparation.
 Concurrent edits fail rather than overwrite. Re-running unchanged preparation is
 a no-op. New image slots use `initial` until a real build succeeds; promotion
-explicitly rejects that placeholder. The temporary Task now starts the existing
+does not reject a tag based on its name: registry existence and signature checks
+determine whether it is promotable. The temporary Task starts the existing
 preprod build launcher for selected services still tagged `initial`, waits for
 the actual fanout to succeed (not just launcher success), then allows promotion
 to read the fresh values. Scan, gate, signing and signature verification remain

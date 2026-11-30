@@ -50,6 +50,14 @@ for (const scope of ['backend', 'frontend']) {
     check(JSON.stringify(promote(plan, rcSource, targets, config, verified)) === JSON.stringify(result),
       'Retry changed promoted RC versions');
   }
+  for (const tag of ['7af5d95a', 'release-2026.11', 'custom_tag', 'initial']) {
+    const legacy = clone(source), service = catalog[0].name;
+    legacy['argocd-applications'].applications['pre-' + service].overrideValues.image.tag = tag;
+    const plan = makePlan(legacy, targets, config, service);
+    const output = promote(plan, legacy, targets, config, {[service]:'sha256:' + 'f'.repeat(64)});
+    check(output.prod['argocd-applications'].applications['pre-' + service].overrideValues.image.tag === tag,
+      'Promotion must preserve any valid registry tag after artifact verification');
+  }
   const originalSource = JSON.stringify(source), originalTargets = JSON.stringify(targets);
   check(selectedServices(' ' + catalog[0].name + ',' + catalog[0].name + ' ', catalog).length === 1, 'CSV must trim/deduplicate');
   for (const count of [1, 2, catalog.length]) {
