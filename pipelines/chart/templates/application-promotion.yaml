@@ -29,13 +29,15 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 data:
   promotion.json: |
-    {{ dict "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+    {{ dict "initializeApplications" (default false $build.dispatch.gitops.initializeApplications) "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
   backend-dispatch.js: |
 {{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
   promotion-argocd.js: |
 {{ $root.Files.Get "files/promotion-argocd.js" | indent 4 }}
   promotion-prepare-values.js: |
 {{ $root.Files.Get "files/promotion-prepare-values.js" | indent 4 }}
+  prepare-application-values.js: |
+{{ $root.Files.Get "files/prepare-application-values.js" | indent 4 }}
   application-promotion.js: |
 {{ $root.Files.Get "files/application-promotion.js" | indent 4 }}
 {{- range $phase := list "read-release-manifest" "get-approved-artifacts" "verify-image" "update-gitops" }}
@@ -234,6 +236,14 @@ spec:
     - {name: services, value: $(tasks.read-release-manifest.results.services)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
+{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
+    - name: prepare-application-values
+      when:
+        - {input: $(params.target-environment), operator: in, values: [prod]}
+      taskRef: {name: {{ $scope }}-promotion-prepare-application-values}
+      params:
+        - {name: sync-argocd, value: $(params.sync-argocd)}
+{{- end }}
 {{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
     - name: prepare-environment-values
       taskRef: {name: {{ $scope }}-promotion-prepare-environment-values}
@@ -242,7 +252,9 @@ spec:
         - {name: gitops-commit, value: ""}
 {{- end }}
     - name: validate-deployment
-{{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
+{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
+      runAfter: [prepare-application-values]
+{{- else if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
       runAfter: [prepare-environment-values]
 {{- end }}
       taskRef: {name: {{ $scope }}-promotion-argocd}

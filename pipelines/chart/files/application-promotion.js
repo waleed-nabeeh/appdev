@@ -21,7 +21,38 @@ function targetConfig(config, environment) {
   check(targets.length === 1, 'Missing or duplicate promotion target: ' + environment);
   return {...config, targets};
 }
+function initializeTargets(source, targets, config, selection) {
+  if (!config.initializeApplications) return targets;
+  const output = JSON.parse(JSON.stringify(targets));
+  const names = selectedServices(selection, config.catalog);
+  for (const target of config.targets) {
+    const definitions = apps(output[target.name]);
+    for (const service of names) {
+      const key = target.applicationPrefix + service;
+      if (definitions[key]) {
+        const app = definitions[key];
+        check(!app.name || app.name === key, 'Application identity mismatch: ' + key);
+        if (!app.overrideValues?.image || typeof app.overrideValues.image.tag !== 'string' || typeof app.overrideValues.image.repository !== 'string' || app.overrideValues.image.digest) {
+          const image = apps(source)[config.sourcePrefix + service]?.overrideValues?.image;
+          check(image, 'Build the missing preprod application first: ' + service);
+          app.overrideValues ||= {}; app.overrideValues.image = {...app.overrideValues.image, repository:image.repository, tag:image.tag};
+          delete app.overrideValues.image.digest;
+        }
+        continue;
+      }
+      const original = apps(source)[config.sourcePrefix + service];
+      check(original?.overrideValues?.image, 'Build the missing preprod application first: ' + service);
+      const mapping = config.environmentMappings?.[target.name];
+      check(mapping, 'Missing environment mapping for new application: ' + key);
+      const app = JSON.parse(JSON.stringify(original));
+      app.name = key; app.autoSync = false;
+      definitions[key] = require('./promotion-prepare-values.js').mapEnvironment(app, mapping);
+    }
+  }
+  return output;
+}
 function makePlan(source, targets, config, selection) {
+  targets = initializeTargets(source, targets, config, selection);
   const selected = selectedServices(selection, config.catalog);
   check(config.targets.length >= 1 && config.targets.length <= 2 && new Set(config.targets.map(t => t.name)).size === config.targets.length &&
     config.targets.every(t => ['prod', 'dr'].includes(t.name)), 'Invalid production/DR promotion targets');
@@ -31,6 +62,7 @@ function makePlan(source, targets, config, selection) {
     const key = config.sourcePrefix + service;
     const image = sourceApps[key]?.overrideValues?.image;
     const repository = config.imageRepository + '/' + service;
+    check(image?.tag !== 'initial', 'Preprod image is not built yet: ' + key + '; run the preprod build before promotion');
     check(image && image.repository === repository && validTag(image.tag) && !image.digest, 'Invalid preproduction image: ' + key);
     const destinations = config.targets.map(t => {
       const name = t.applicationPrefix + service;
@@ -50,7 +82,7 @@ function promote(plan, source, targets, config, resolved) {
   const selection = plan.entries.map(e => e.service).join(',');
   check(JSON.stringify(makePlan(source, targets, config, selection)) === JSON.stringify(plan), 'Promotion plan no longer matches its source/targets');
   check(Object.keys(resolved).length === plan.entries.length, 'Missing verified images');
-  const output = JSON.parse(JSON.stringify(targets));
+  const output = JSON.parse(JSON.stringify(initializeTargets(source, targets, config, selection)));
   for (const entry of plan.entries) {
     check(typeof resolved[entry.service] === 'string' && /^sha256:[a-f0-9]{64}$/.test(resolved[entry.service]) && resolved[entry.service].length === 71,
       'Invalid verified digest: ' + entry.service);

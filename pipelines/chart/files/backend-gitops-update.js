@@ -25,8 +25,19 @@ function updateCore(document, record, config, expectedCommit, imageTag = '', ver
     check(image && image.repository === repository && image.tag === tag, 'Unexpected image identity: ' + name);
     check(typeof image.digest === 'string' && image.digest.length === 71 && /^sha256:[a-f0-9]{64}$/.test(image.digest) && image.image === repository + '@' + image.digest, 'Invalid image digest: ' + name);
     const key = prefix + name + suffix;
+    if (!Object.hasOwn(apps, key) && config.initializeApplications && config.applicationDefaults?.[key]) {
+      apps[key] = JSON.parse(JSON.stringify(config.applicationDefaults[key]));
+    }
     check(Object.hasOwn(apps, key), 'Missing GitOps application: ' + key);
-    const target = apps[key].overrideValues?.image;
+    let target = apps[key].overrideValues?.image;
+    if (config.initializeApplications) {
+      check(!apps[key].name || apps[key].name === key, 'Application identity mismatch: ' + key);
+      apps[key].overrideValues ||= {};
+      target = apps[key].overrideValues.image ||= {};
+      target.repository = repository;
+      target.tag = typeof target.tag === 'string' ? target.tag : tag;
+      delete target.digest;
+    }
     check(target && target.repository === repository && typeof target.tag === 'string', 'GitOps repository mismatch: ' + key);
     check(!target.digest, 'Existing digest override requires promotion-aware handling: ' + key);
     if (config.versioning?.enabled) {
@@ -53,6 +64,9 @@ if (require.main === module) {
     const path = require('node:path');
     const yaml = require('/config/js-yaml.js');
     const config = JSON.parse(fs.readFileSync('/config/config.json', 'utf8'));
+    if (config.initializeApplications) {
+      config.applicationDefaults = yaml.load(fs.readFileSync('/config/application-defaults.yaml', 'utf8'), {schema: yaml.JSON_SCHEMA});
+    }
     let record;
     if (process.env.RELEASE_JSON) {
       check(!process.env.RELEASE_RECORD, 'Provide only one release input');

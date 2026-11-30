@@ -46,6 +46,7 @@ versioning:
     enabled: true
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
     revision: pre-production
+    allowUninitializedServices: [acl-service, gateway-service, administration-service, audit-logging-service, core-service, identity-service, language-service, document-service, event-service, notification-service, request-service, stakeholder-service, applicant-service, visitvisa-service, realtime-service, payment-service, authserver-service, admin-portal, applicant-portal, operational-portal]
     applicationPrefix: "pre-"
     files: {backend: pre-production/apps/backend.yaml, frontend: pre-production/apps/frontend.yaml}
 pvcCleanup:
@@ -57,6 +58,8 @@ applicationPromotion:
   enabled: true
   # File preparation completed; normal promotions no longer rewrite environment settings.
   prepareEnvironmentFiles: false
+  # TEMPORARY: prepare preprod and PROD definitions, then disable after review.
+  prepareApplicationValues: true
   # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
   environmentMappings:
     prod:
@@ -208,6 +211,7 @@ backendBuild:
       enabled: true
       repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
       revision: pre-production
+      initializeApplications: true
       valuesFile: pre-production/apps/backend.yaml
       applicationNamePrefix: "pre-"
       applicationNameSuffix: ""
@@ -241,6 +245,7 @@ frontendRelease:
       enabled: true
       repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
       revision: pre-production
+      initializeApplications: true
       valuesFile: pre-production/apps/frontend.yaml
       applicationNamePrefix: "pre-"
       applicationNameSuffix: ""

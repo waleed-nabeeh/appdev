@@ -1,3 +1,32 @@
+## Temporary preprod and PROD preparation
+
+Customer `applicationPromotion.prepareApplicationValues: true` temporarily adds
+`prepare-application-values` as the first Task in both promotion pipelines when
+`target-environment=prod`. It requires `sync-argocd=false` and never changes DR.
+It fills missing definitions for all enabled services (17 backend / 3 frontend),
+repairs selected catalog image repository mappings and preserves existing tags,
+resources, routes and environment-specific settings. Missing backend defaults
+follow the established preprod pattern; authserver uses its reference Dockerfile's
+port 80, payment port 8080. Required runtime Secrets/DNS are not created.
+
+Preprod and PROD files must already exist. Preprod definitions are committed first,
+then PROD in a separate Git commit. A later failure does not undo preparation.
+Concurrent edits fail rather than overwrite. Re-running unchanged preparation is
+a no-op. New image slots use `initial` until a real build succeeds; promotion
+explicitly rejects that placeholder. Existing digest pins need a successful build.
+
+1. Upgrade Helm with the customer values.
+2. Run backend promotion with `target-environment=prod`, `sync-argocd=false`.
+   The first Task commits definitions even if subsequent promotion reports an
+   unbuilt service. Do the same for frontend if its definitions need preparation.
+3. Run the backend/frontend **preprod build** for newly initialized services.
+   The successful build's updater writes its verified image and can fill missing
+   entries from the controlled defaults. Failed builds cannot update values.
+4. Review the actual preprod/PROD diffs and runtime Secret/route settings.
+5. Set `applicationPromotion.prepareApplicationValues: false` in values and
+   upgrade Helm again. The temporary Task disappears. Promote built services
+   normally; enable Argo sync only after reviewing actual deployment mappings.
+
 # Production and separate manual DR promotion
 
 Use the customer values in `../application-build/values.yaml` with Helm release

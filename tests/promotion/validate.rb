@@ -23,7 +23,15 @@ check(customer_values.dig('gitops', 'revision') == 'production', 'Customer promo
     check(settings.fetch('initialValues').key?(environment), 'Expose first-run initial values in customer configuration')
   end
 end
-command = %w[helm template release-pipeline pipelines/chart -n devops -f customer-transfer/application-build/values.yaml]
+command = %w[helm template release-pipeline pipelines/chart -n devops -f customer-transfer/application-build/values.yaml --set applicationPromotion.prepareApplicationValues=false]
+temporary = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareApplicationValues=true')).compact
+%w[backend frontend].each do |scope|
+  p = temporary.find { |d| d['kind']=='Pipeline' && d.dig('metadata','name')=="application-#{scope}-promotion" }
+  check(p.dig('spec','tasks',0,'name')=='prepare-application-values','Temporary preparation must run first')
+  check(p.dig('spec','tasks',0,'when',0,'values')==['prod'],'Preparation must not change DR')
+  task = temporary.find { |d| d['kind']=='Task' && d.dig('metadata','name')=="#{scope}-promotion-prepare-application-values" }
+  check(task && task.to_json.include?('sync-argocd=false'),'Preparation must require Git-only mode')
+end
 docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }

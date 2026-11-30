@@ -26,7 +26,11 @@ this change does not add reviewer approval or release/* orchestration.
 All **17 backend services** and all 3 frontends are enabled. The 3 additions are
 `gateway-service`, `payment-service` and `authserver-service`. Their preprod GitOps
 Application entries, build paths, registry access, Secrets and policy coverage must
-exist. The reservation step fails early if a selected baseline Application is missing.
+exist. The temporary preparation task fills missing application definitions. For configured
+onboarding services, missing baseline entries use a new counter; existing RC tags
+remain a floor. Successful builds fill missing preprod entries and normalize their
+image identity; failed builds cannot update GitOps. See the promotion README for
+the temporary preprod/PROD preparation sequence.
 The VM retains 14 shared slots: enabling 17 services does not increase VM concurrency.
 The frontend/backend build arguments remain `dev` pending an application-team
 review of certificate selectors and compiled frontend endpoints.

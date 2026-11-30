@@ -7,6 +7,8 @@ metadata:
 binaryData:
   js-yaml.js: {{ .Files.Get "files/vendor/js-yaml.js" | b64enc | quote }}
 data:
+  application-defaults.yaml: |
+{{ .Files.Get "files/application-defaults.yaml" | indent 4 }}
   backend-dispatch.js: |
 {{ .Files.Get "files/backend-dispatch.js" | indent 4 }}
   backend-gitops-update.js: |

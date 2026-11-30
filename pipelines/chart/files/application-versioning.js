@@ -301,7 +301,9 @@ function azureStore(config, fs, https, yaml, credentials) {
         versions.set(cacheKey, yaml.load(item.content, {schema: yaml.JSON_SCHEMA, maxDepth: 100}));
       }
       const app = versions.get(cacheKey)?.['argocd-applications']?.applications?.[(baseline.applicationPrefix || '') + service];
-      check(app?.overrideValues?.image?.repository === config.imageRepository + '/' + service && typeof app.overrideValues.image.tag === 'string',
+      const onboarding = baseline.allowUninitializedServices?.includes(service);
+      if (onboarding && (typeof app?.overrideValues?.image?.tag !== 'string' || !app.overrideValues.image.tag)) return null;
+      check(app?.overrideValues?.image && (onboarding || app.overrideValues.image.repository === config.imageRepository + '/' + service) && typeof app.overrideValues.image.tag === 'string',
         'Missing or mismatched preprod GitOps baseline for ' + service + '; onboard its application values first');
       return app.overrideValues.image.tag;
     },
