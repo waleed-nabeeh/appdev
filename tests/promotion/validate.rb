@@ -13,6 +13,16 @@ def run(*cmd)
   check(status.success?, "#{cmd.first}: #{err}")
   out
 end
+customer_values = YAML.load_file('customer-transfer/application-build/values.yaml').fetch('applicationPromotion')
+check(customer_values.dig('gitops', 'revision') == 'dev', 'Customer promotion branch must be explicit')
+%w[backend frontend].each do |scope|
+  settings = customer_values.fetch(scope)
+  check(settings['sourceFile'] == "app-chart/#{scope}.yaml", 'Customer preprod source must be explicit')
+  %w[prod dr].each do |environment|
+    check(settings[environment + 'File'] == "app-chart/#{environment}-#{scope}.yaml", 'Customer target path must be explicit')
+    check(settings.fetch('initialValues').key?(environment), 'Expose first-run initial values in customer configuration')
+  end
+end
 command = %w[helm template release-pipeline pipelines/chart -n devops -f customer-transfer/application-build/values.yaml]
 docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|

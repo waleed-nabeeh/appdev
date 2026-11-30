@@ -48,6 +48,27 @@ pvcCleanup:
   dryRun: false
 applicationPromotion:
   enabled: true
+  # Promotion reads preprod and writes the selected environment in this repository/branch.
+  gitops:
+    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
+    revision: dev
+  sourcePrefix: "pre-"
+  backend:
+    sourceFile: app-chart/backend.yaml
+    prodFile: app-chart/prod-backend.yaml
+    drFile: app-chart/dr-backend.yaml
+    # Used only to create a missing file. Supply reviewed YAML here, via --set-file,
+    # or through the initial-values PipelineRun input. Existing files are preserved.
+    initialValues:
+      prod: ""
+      dr: ""
+  frontend:
+    sourceFile: app-chart/frontend.yaml
+    prodFile: app-chart/prod-frontend.yaml
+    drFile: app-chart/dr-frontend.yaml
+    initialValues:
+      prod: ""
+      dr: ""
   # Separate Application identities for the production and manual DR roots.
   targets:
     - {name: prod, applicationPrefix: "prod-"}
