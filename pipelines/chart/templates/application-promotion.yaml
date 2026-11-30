@@ -232,13 +232,17 @@ spec:
     - {name: services, value: $(tasks.read-release-manifest.results.services)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
+{{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
     - name: prepare-environment-values
       taskRef: {name: {{ $scope }}-promotion-prepare-environment-values}
       params:
         - {name: sync-argocd, value: $(params.sync-argocd)}
         - {name: gitops-commit, value: $(params.gitops-commit)}
+{{- end }}
     - name: validate-deployment
+{{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
       runAfter: [prepare-environment-values]
+{{- end }}
       taskRef: {name: {{ $scope }}-promotion-argocd}
       params:
         - {name: sync-enabled, value: $(params.sync-argocd)}

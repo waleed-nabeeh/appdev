@@ -1,4 +1,4 @@
-{{- if .Values.applicationPromotion.enabled }}
+{{- if and .Values.applicationPromotion.enabled .Values.applicationPromotion.prepareEnvironmentFiles }}
 {{- range $scope := list "backend" "frontend" }}
 {{- $settings := index $.Values.applicationPromotion $scope }}
 ---

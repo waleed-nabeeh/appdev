@@ -30,7 +30,8 @@ Customer target Application prefixes are `prod-` and `dr-`; preprod stays `pre-`
 ## Temporary first-task preparation
 
 `applicationPromotion.prepareEnvironmentFiles` is now disabled after the temporary
-preparation succeeded. It remains available as an explicit temporary option.
+preparation succeeded. The Task is no longer installed or included in the normal
+promotion graph. It is available only when explicitly re-enabled through Helm.
 The first `prepare-environment-values` Task commits BOTH target files for its scope
 before image verification/promotion. Backend prepares prod-backend.yaml and
 dr-backend.yaml; run frontend promotion separately to prepare its two files.

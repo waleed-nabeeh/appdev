@@ -28,7 +28,7 @@ docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }
   pipeline = find.call('Pipeline', "application-#{scope}-promotion")['spec']
-  phases = %w[prepare-environment-values validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
+  phases = %w[validate-deployment read-release-manifest get-approved-artifacts verify-image update-gitops argocd-sync]
   definitions = phases.to_h { |phase| [phase, find.call('Task', "#{scope}-promotion-#{%w[validate-deployment argocd-sync].include?(phase) ? 'argocd' : phase}")['spec']] }
   config = JSON.parse(find.call('ConfigMap', "#{scope}-promotion-code")['data']['promotion.json'])
   check(config.dig('argo', 'namespace') == 'visa-argocd', 'Argo namespace must be filled')
@@ -72,6 +72,14 @@ docs = YAML.load_stream(run(*command)).compact
   check(update['steps'].map { |s| s['name'] } == %w[read-preproduction plan-promotion recheck-tags update-gitops push-production-and-dr], 'Recheck tags before writing targets')
   check(pipeline['tasks'].find { |t| t['name'] == 'update-gitops' }['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
 end
+check(docs.none? { |d| d['kind'] == 'Task' && d.dig('metadata', 'name').end_with?('-prepare-environment-values') }, 'Disabled preparation Task must not be installed')
+prepared_docs = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareEnvironmentFiles=true')).compact
+%w[backend frontend].each do |scope|
+  pipeline = prepared_docs.find { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-promotion" }
+  check(pipeline['spec']['tasks'].first['name'] == 'prepare-environment-values', 'Explicit preparation opt-in must restore the first Task')
+  check(pipeline['spec']['tasks'][1]['runAfter'] == ['prepare-environment-values'], 'Preparation opt-in dependency missing')
+  check(prepared_docs.any? { |d| d['kind'] == 'Task' && d.dig('metadata', 'name') == "#{scope}-promotion-prepare-environment-values" }, 'Preparation opt-in definition missing')
+end
 permissions = docs.select { |d| d['kind'] == 'Role' && d.dig('metadata', 'namespace') == 'visa-argocd' }
 check(permissions.size == 1, 'Expected one explicit Argo namespace Role')
 rule = permissions.first['rules'].first
@@ -107,7 +115,7 @@ Dir.mktmpdir do |tmp|
   _, _, status = Open3.capture3(env.merge('TEST_DIGEST' => 'invalid'), 'sh', script)
   check(!status.success?, 'Invalid registry digest must block promotion')
 end
-puts 'Passed promotion Helm references, temporary first-task preparation, Argo stages and tag-race rejection'
+puts 'Passed promotion Helm references, preparation-free demo graph, Argo stages and tag-race rejection'
 Dir.mktmpdir do |tmp|
   remote = File.join(tmp, 'remote.git')
   seed = File.join(tmp, 'seed')
