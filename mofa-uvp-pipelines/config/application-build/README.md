@@ -55,17 +55,79 @@ This remains an open-PR/preprod flow, not R2 release-manifest orchestration.
 
 ## Add a service
 
-1. Define the actual source paths/project/Dockerfile in backend-services.json or
-   frontend-services.json under pipelines/chart/files.
-2. Enable its service name in the relevant selectedServices list in values.yaml.
-3. Add and review its preprod/PROD/DR Application values in the actual GitOps files;
-   confirm image repository, destination, runtime Secrets, Routes and chart version.
-4. Confirm Quay/feed/source permissions and RHACS policy coverage. Extend named
-   Argo Application permissions if promotion will synchronize it.
-5. Validate Helm and run the single service before shared/multi-service tests.
+### Exact files to change for pipeline inclusion
 
-Helm generates the catalog, lanes, workspaces and version result references. Do
-not hand-edit rendered Tasks or introduce guessed deployment settings. Missing
+A new service requires changes in two files, relative to this repository root:
+
+| Scope | Service definition | Enablement |
+| --- | --- | --- |
+| Backend | `pipelines/chart/files/backend-services.json` | `backendBuild.selectedServices` in `config/application-build/values.yaml` |
+| Frontend | `pipelines/chart/files/frontend-services.json` | `frontendRelease.selectedServices` in `config/application-build/values.yaml` |
+
+If the service already exists in the catalog, only append its name to the enabled
+list in values.yaml. Preserve all existing entries. Changes take effect after a
+Helm upgrade, not merely after committing the files.
+
+For a new backend service, append an object to the catalog JSON array:
+
+```json
+{
+  "name": "new-service",
+  "project": "services/new/MOFA.New/MOFA.New.csproj",
+  "containerfile": "services/new/MOFA.New/Dockerfile",
+  "context": ".",
+  "paths": ["services/new/"]
+}
+```
+
+Replace the example with the actual source layout. `paths` determines which PR
+file changes select this service; `containerfile` and `context` determine the image
+build. Keep valid JSON commas between objects. For frontend, follow an existing
+portal entry: `project` is the frontend build project name, not a .csproj path.
+
+Append the matching name to the existing values list:
+
+```yaml
+backendBuild:
+  selectedServices:
+    # Retain all existing service names, then append:
+    - new-service
+```
+
+For frontend use the existing `frontendRelease.selectedServices` list instead.
+Do not replace the full list with this illustrative snippet.
+
+Helm generates the dispatch catalog, clone/build/scan/gate/sign lanes, optional test
+lanes, workspaces, version result declarations and default service lists. **Do not
+edit Task or Pipeline templates or rendered OpenShift objects for each service.**
+The existing scope webhook discovers the service through its catalog paths; a new
+webhook is not needed for another service in the same source repository.
+
+From the repository root, validate and apply:
+
+```bash
+helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+  -f config/application-build/values.yaml
+```
+
+Start `application-backend-build` (or `application-frontend-build`) with only the
+new service selected, source-revision=preprod and selection-mode=manual. Leave
+image-tag empty. Follow the reported child fanout run, then test PR path detection.
+
+### Separate deployment prerequisites
+
+Pipeline inclusion does not create deployment configuration. Add and review the
+service's Application entries in the actual argocd repository before building or
+promoting: preprod branch pre-production under pre-production/apps/, PROD branch
+production under production/apps/, and DR branch dr under dr/apps/, as required.
+Use the scope's backend.yaml or frontend.yaml and the established pre-/prod-/dr-
+Application naming. Confirm image repository, destination, runtime Secrets, Routes,
+resources, chart version, registry/feed/source access and RHACS policy coverage.
+
+If promotion will sync Argo, append the PROD/DR Application names to the existing
+`applicationPromotion.argo.permissions[].applications` list in the same values.yaml.
+No extra pipeline template file is required for this permission change. Missing
 application entries fail clearly; there is no automatic onboarding/preparation.
 
 ## Credentials and dependencies
