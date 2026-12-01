@@ -1,0 +1,426 @@
+{{- define "application.buildFanout" }}
+{{- $root := .root }}
+{{- $scope := .scope }}
+{{- $settings := .settings }}
+{{- $frontend := eq $scope "frontend" }}
+{{- $testsEnabled := $settings.testsEnabled }}
+{{- $catalog := $root.Files.Get (printf "files/%s-services.json" $scope) | fromJsonArray }}
+{{- $selected := $settings.selectedServices }}
+{{- $gitops := and $settings.dispatch.enabled $settings.dispatch.gitops.enabled }}
+{{- $known := list }}
+{{- $services := list }}
+{{- $manualNames := list }}
+{{- range $service := $catalog }}
+{{- $known = append $known $service.name }}
+{{- if or (empty $selected) (has $service.name $selected) }}
+{{- $services = append $services $service }}
+{{- $manualNames = append $manualNames $service.name }}
+{{- end }}
+{{- end }}
+{{- if ne (len $selected) (len (uniq $selected)) }}
+{{- fail (printf "%s selectedServices must not contain duplicates" $scope) }}
+{{- end }}
+{{- range $name := $selected }}
+{{- if not (has $name $known) }}
+{{- fail (printf "Unknown %s service: %s" $scope $name) }}
+{{- end }}
+{{- end }}
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-build-resolve
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - name: revision
+      type: string
+    - name: commit
+      type: string
+      default: ""
+    - name: services
+      type: string
+      default: ""
+    - {name: image-tag, type: string, default: ""}
+{{- if $root.Values.applicationBuild.singleRun }}
+    - {name: url, type: string, default: {{ $settings.sourceUrl | quote }}}
+    - {name: env, type: string, default: {{ $settings.env | quote }}}
+    - {name: expected-services, type: string, default: ""}
+{{- end }}
+  workspaces:
+    - name: git-credentials
+  results:
+    - name: commit
+    - name: tag
+  volumes:
+    - name: work
+      emptyDir: {}
+  steps:
+    - name: resolve
+      image: {{ $root.Values.images.git | quote }}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+      env:
+        - name: HOME
+          value: /work/home
+        - name: SOURCE_URL
+{{- if $root.Values.applicationBuild.singleRun }}
+          value: $(params.url)
+        - name: BUILD_ENV
+          value: $(params.env)
+        - name: EXPECTED_SERVICES
+          value: $(params.expected-services)
+{{- else }}
+          value: {{ $settings.sourceUrl | quote }}
+{{- end }}
+        - name: REVISION
+          value: $(params.revision)
+        - name: COMMIT
+          value: $(params.commit)
+        - name: SERVICES
+          value: $(params.services)
+        - {name: IMAGE_TAG, value: $(params.image-tag)}
+      script: |
+        #!/bin/sh
+        set -eu
+        TAG="${IMAGE_TAG:-}"
+        if [ -n "$TAG" ]; then
+          case "$TAG" in *[!A-Za-z0-9_.-]*|[-.]*) echo 'Invalid image-tag' >&2; exit 1 ;; esac
+          [ "${#TAG}" -le 128 ] || { echo 'image-tag exceeds 128 characters' >&2; exit 1; }
+        fi
+{{- if $root.Values.applicationBuild.singleRun }}
+        printf '%s' "$SOURCE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~%/-]+$' || { echo 'Invalid HTTPS source-url' >&2; exit 1; }
+        printf '%s' "$BUILD_ENV" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$' || { echo 'Invalid env' >&2; exit 1; }
+        if [ -n "$EXPECTED_SERVICES" ] && [ "$SERVICES" != "$EXPECTED_SERVICES" ]; then
+          printf 'Received services: %s\nExpected services: %s\n' "$SERVICES" "$EXPECTED_SERVICES" >&2
+          echo 'Services differ from the prepared graph. Launch the dispatcher with the new selection.' >&2; exit 1
+        fi
+{{- end }}
+        mkdir -p "$HOME"
+        cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/
+        chmod -R go-rwx "$HOME"
+        git config --global credential.helper store
+        if [ -n "$SERVICES" ]; then printf 'Selected services: %s\n' "$SERVICES"; fi
+        REVISION="${REVISION#refs/heads/}"
+        case "$REVISION" in ''|*[!a-zA-Z0-9_./-]*) echo 'Invalid source branch' >&2; exit 1 ;; esac
+        git check-ref-format "refs/heads/$REVISION"
+        if [ -z "$COMMIT" ]; then
+          COMMIT=$(git ls-remote --exit-code "$SOURCE_URL" "refs/heads/$REVISION" | cut -f1)
+        fi
+        if [ "${#COMMIT}" -ne 40 ] || ! printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+          echo 'Expected a full 40-character source commit' >&2; exit 1;
+        fi
+        printf '%s' "$COMMIT" > "$(results.commit.path)"
+        if [ -z "$TAG" ]; then TAG=$(printf '%.8s' "$COMMIT"); fi
+        printf '%s' "$TAG" > "$(results.tag.path)"
+        printf 'Image tag: %s\n' "$TAG"
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-{{ $scope }}-build-fanout
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/component: {{ $scope }}
+spec:
+  params:
+{{- if $root.Values.applicationBuild.singleRun }}
+    - {name: services, type: string, default: {{ join "," $manualNames | quote }}}
+    - {name: source-url, type: string, default: {{ $settings.sourceUrl | quote }}}
+    - {name: env, type: string, default: {{ $settings.env | quote }}}
+{{- end }}
+    - name: source-revision
+      type: string
+      default: {{ $settings.sourceRevision | quote }}
+    - name: source-commit
+      type: string
+      default: ""
+    - {name: image-tag, type: string, default: "", description: {{ ternary "Leave empty: service versions are reserved automatically" "Optional image tag; empty uses the first eight source SHA characters" $root.Values.versioning.enabled | quote }}}
+  results:
+    - name: source-commit
+      value: $(tasks.resolve-source.results.commit)
+{{- if $root.Values.versioning.enabled }}
+    - name: product-version
+      value: $(tasks.record-versions.results.product-version)
+{{- else }}
+    - name: image-tag
+      value: $(tasks.resolve-source.results.tag)
+{{- end }}
+{{- range $service := $services }}
+    - name: {{ $service.name }}-image
+      value: $(tasks.build-{{ $service.name }}.results.image-url)
+    - name: {{ $service.name }}-digest
+      value: $(tasks.build-{{ $service.name }}.results.image-digest)
+{{- end }}
+  workspaces:
+    - name: git-credentials
+    - name: registry-auth
+{{- if $frontend }}
+    - name: npm-auth
+{{- end }}
+{{- range $service := $services }}
+    - name: source-{{ $service.name }}
+{{- end }}
+  tasks:
+    - name: resolve-source
+      taskRef:
+        name: {{ $scope }}-build-resolve
+      params:
+        - name: revision
+          value: $(params.source-revision)
+        - name: commit
+          value: $(params.source-commit)
+        - {name: image-tag, value: $(params.image-tag)}
+{{- if $root.Values.applicationBuild.singleRun }}
+        - {name: services, value: $(params.services)}
+        - {name: expected-services, value: {{ join "," $manualNames | quote }}}
+        - {name: url, value: $(params.source-url)}
+        - {name: env, value: $(params.env)}
+{{- end }}
+      workspaces:
+        - name: git-credentials
+          workspace: git-credentials
+{{- if $root.Values.versioning.enabled }}
+    - name: reserve-versions
+      runAfter: [resolve-source]
+      retries: 2
+      taskRef:
+        name: {{ $scope }}-version-reserve
+      params:
+        - {name: source-commit, value: $(tasks.resolve-source.results.commit)}
+        - {name: source-url, value: $(params.source-url)}
+        - {name: source-revision, value: $(params.source-revision)}
+        - {name: build-env, value: $(params.env)}
+        - {name: services, value: $(params.services)}
+        - {name: image-tag, value: $(params.image-tag)}
+        - {name: run-id, value: $(context.pipelineRun.uid)}
+        - {name: run-name, value: $(context.pipelineRun.name)}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+{{- end }}
+{{- range $service := $services }}
+    - name: clone-{{ $service.name }}
+      runAfter: [{{ ternary "reserve-versions" "resolve-source" $root.Values.versioning.enabled }}]
+      taskRef:
+        name: clone
+      params:
+        - name: url
+{{- if $root.Values.applicationBuild.singleRun }}
+          value: $(params.source-url)
+{{- else }}
+          value: {{ $settings.sourceUrl | quote }}
+{{- end }}
+        - name: revision
+          value: $(params.source-revision)
+        - name: commit
+          value: $(tasks.resolve-source.results.commit)
+      workspaces:
+        - name: source
+          workspace: source-{{ $service.name }}
+        - name: git-credentials
+          workspace: git-credentials
+{{- if $testsEnabled }}
+    - name: test-{{ $service.name }}
+      runAfter: [clone-{{ $service.name }}]
+{{- if $settings.allowTestFailure }}
+      onError: continue
+{{- end }}
+      taskRef:
+        name: {{ ternary "frontend-unit-test" "unit-test" $frontend }}
+      params:
+        - name: project
+          value: {{ $service.project | quote }}
+      workspaces:
+        - name: source
+          workspace: source-{{ $service.name }}
+{{- if $frontend }}
+        - name: npm-auth
+          workspace: npm-auth
+{{- end }}
+{{- end }}
+    - name: build-{{ $service.name }}
+      runAfter: [{{ ternary "test" "clone" $testsEnabled }}-{{ $service.name }}]
+      taskRef:
+        name: {{ ternary "build-image-dmz" "build-image" (and $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds) }}
+      params:
+        - name: image
+{{- if $root.Values.versioning.enabled }}
+          value: {{ $settings.imageRepository }}/{{ $service.name }}:$(tasks.reserve-versions.results.tag-{{ $service.name }})
+{{- else }}
+          value: {{ $settings.imageRepository }}/{{ $service.name }}:$(tasks.resolve-source.results.tag)
+{{- end }}
+        - name: context
+          value: {{ $service.context | quote }}
+        - name: containerfile
+          value: {{ $service.containerfile | quote }}
+{{- if and (not $frontend) $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds }}
+        - name: nuget-credential-url
+          value: {{ $settings.sourceUrl | quote }}
+{{- end }}
+        - name: build-args
+{{- if $root.Values.applicationBuild.singleRun }}
+          value: [{{ printf "%s=$(params.env)" (ternary "BUILD_ENVIRONMENT" "CERT_KEYWORD" $frontend) | quote }}]
+{{- else }}
+          value: {{ $settings.buildArgs | toJson }}
+{{- end }}
+      workspaces:
+        - name: source
+          workspace: source-{{ $service.name }}
+        - name: registry-auth
+          workspace: registry-auth
+{{- if and (not $frontend) $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds }}
+        - name: nuget-auth
+          workspace: git-credentials
+{{- end }}
+{{- if $frontend }}
+        - name: npm-auth
+          workspace: npm-auth
+{{- end }}
+    - name: scan-{{ $service.name }}
+      runAfter: [build-{{ $service.name }}]
+      taskRef:
+        name: scan-image
+      params:
+        - name: image
+          value: $(tasks.build-{{ $service.name }}.results.image-url)
+    - name: gate-{{ $service.name }}
+      runAfter: [scan-{{ $service.name }}]
+      taskRef:
+        name: security-gate
+      params:
+        - name: image
+          value: $(tasks.build-{{ $service.name }}.results.image-url)
+    - name: sign-{{ $service.name }}
+      runAfter: [gate-{{ $service.name }}]
+      taskRef:
+        name: sign-image
+      params:
+        - name: image
+          value: $(tasks.build-{{ $service.name }}.results.image-url)
+      workspaces:
+        - name: registry-auth
+          workspace: registry-auth
+{{- end }}
+{{- if $gitops }}
+{{- $names := list }}
+{{- $images := dict }}
+{{- range $service := $services }}
+{{- $names = append $names $service.name }}
+{{- $repository := printf "%s/%s" $settings.imageRepository $service.name }}
+{{- $tag := ternary (printf "$(tasks.reserve-versions.results.tag-%s)" $service.name) "$(tasks.resolve-source.results.tag)" $root.Values.versioning.enabled }}
+{{- $_ := set $images $service.name (dict "repository" $repository "tag" $tag "digest" (printf "$(tasks.build-%s.results.image-digest)" $service.name) "image" (printf "%s@$(tasks.build-%s.results.image-digest)" $repository $service.name)) }}
+{{- end }}
+    - name: update-gitops
+      runAfter:
+{{- range $service := $services }}
+        - sign-{{ $service.name }}
+{{- end }}
+      taskRef:
+        name: {{ $scope }}-gitops-update
+      params:
+        - name: source-commit
+          value: $(tasks.resolve-source.results.commit)
+        - {name: image-tag, value: $(params.image-tag)}
+{{- if $root.Values.versioning.enabled }}
+        - {name: version-tags-json, value: $(tasks.reserve-versions.results.tags-json)}
+{{- end }}
+        - name: release-json
+          value: {{ dict "schemaVersion" 1 "succeeded" true "sourceCommit" "$(tasks.resolve-source.results.commit)" "selected" $names "images" $images "failed" (list) "notStarted" (list) | toJson | quote }}
+      workspaces:
+        - name: git-credentials
+          workspace: git-credentials
+{{- if $root.Values.versioning.enabled }}
+    - name: record-versions
+      runAfter: [update-gitops]
+      retries: 2
+      taskRef:
+        name: {{ $scope }}-version-complete
+      params:
+        - {name: source-commit, value: $(tasks.resolve-source.results.commit)}
+        - {name: source-url, value: $(params.source-url)}
+        - {name: source-revision, value: $(params.source-revision)}
+        - {name: build-env, value: $(params.env)}
+        - {name: services, value: $(params.services)}
+        - {name: run-id, value: $(context.pipelineRun.uid)}
+        - {name: run-name, value: $(context.pipelineRun.name)}
+        - {name: gitops-commit, value: $(tasks.update-gitops.results.commit)}
+        - name: release-json
+          value: {{ dict "schemaVersion" 1 "succeeded" true "sourceCommit" "$(tasks.resolve-source.results.commit)" "selected" $names "images" $images "failed" (list) "notStarted" (list) | toJson | quote }}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+{{- end }}
+{{- end }}
+---
+# Store only a run template in Helm. Applying the release never starts builds.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $scope }}-build-run-template
+  namespace: {{ $root.Release.Namespace }}
+data:
+{{- $modes := list false }}
+{{- if $gitops }}
+{{- $modes = append $modes true }}
+{{- end }}
+{{- range $update := $modes }}
+  {{ ternary "gitops-pipelinerun.yaml" "pipelinerun.yaml" $update }}: |
+    apiVersion: tekton.dev/v1
+    kind: PipelineRun
+    metadata:
+      generateName: {{ ternary (printf "%s-gitops-test-" $scope) (printf "%s-build-" $scope) $update }}
+      namespace: {{ $root.Release.Namespace }}
+      labels:
+        app.kubernetes.io/component: {{ $scope }}
+        app.kubernetes.io/part-of: customer-build-fanout
+    spec:
+      pipelineRef:
+        name: application-{{ $scope }}-build-fanout
+      taskRunTemplate:
+        serviceAccountName: {{ $root.Values.serviceAccount.name }}
+      timeouts:
+        pipeline: 4h0m0s
+        tasks: 3h50m0s
+      params:
+{{- if $root.Values.applicationBuild.singleRun }}
+        - {name: services, value: {{ join "," $manualNames | quote }}}
+        - {name: source-url, value: {{ $settings.sourceUrl | quote }}}
+        - {name: env, value: {{ $settings.env | quote }}}
+{{- end }}
+        - name: source-revision
+          value: {{ $settings.sourceRevision | quote }}
+        - name: source-commit
+          value: ""
+      workspaces:
+        - name: git-credentials
+          secret:
+            secretName: git-credentials
+        - name: registry-auth
+          secret:
+            secretName: registry-auth
+{{- if $frontend }}
+        - name: npm-auth
+          secret:
+            secretName: npm-auth
+{{- end }}
+{{- range $service := $services }}
+        - name: source-{{ $service.name }}
+          volumeClaimTemplate:
+            metadata:
+              labels:
+                pipeline: {{ $scope }}-build-fanout
+                service: {{ $service.name }}
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: {{ $settings.workspaceSize | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.backendBuild.enabled }}
+{{ include "application.buildFanout" (dict "root" . "scope" "backend" "settings" .Values.backendBuild) }}
+{{- end }}
+{{- if and .Values.applicationBuild.singleRun .Values.frontendRelease.enabled }}
+---
+{{ include "application.buildFanout" (dict "root" . "scope" "frontend" "settings" .Values.frontendRelease) }}
+{{- end }}

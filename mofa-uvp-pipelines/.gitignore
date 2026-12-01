@@ -1,0 +1,17 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+secrets/
+**/pipeline-secrets/
+*.key
+*.pem
+*.p12
+*.pfx
+*.kubeconfig
+kubeconfig
+*.tgz
+dist/
+node_modules/
+__pycache__/
+*.pyc

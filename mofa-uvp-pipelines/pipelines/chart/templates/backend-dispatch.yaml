@@ -1,0 +1,464 @@
+{{- define "application.buildDispatcher" }}
+{{- $root := .root }}
+{{- $scope := .scope }}
+{{- $settings := .settings }}
+{{- $frontend := eq $scope "frontend" }}
+{{- if and $root.Values.applicationBuild.singleRun (not $settings.dispatch.gitops.enabled) }}
+{{- fail (printf "%s single-run fanout requires its GitOps stage enabled" $scope) }}
+{{- end }}
+{{- $catalog := $root.Files.Get (printf "files/%s-services.json" $scope) | fromJsonArray }}
+{{- $enabled := list }}
+{{- range $service := $catalog }}
+{{- if or (empty $settings.selectedServices) (has $service.name $settings.selectedServices) }}
+{{- $enabled = append $enabled $service }}
+{{- end }}
+{{- end }}
+{{- $known := list }}
+{{- range $service := $catalog }}
+{{- $known = append $known $service.name }}
+{{- end }}
+{{- if ne (len $settings.selectedServices) (len (uniq $settings.selectedServices)) }}
+{{- fail (printf "%s selectedServices contains duplicates" $scope) }}
+{{- end }}
+{{- range $name := $settings.selectedServices }}
+{{- if not (has $name $known) }}
+{{- fail (printf "Unknown %s service: %s" $scope $name) }}
+{{- end }}
+{{- end }}
+{{- if lt (int $settings.dispatch.maxParallel) 1 }}
+{{- fail "dispatch.maxParallel must be positive" }}
+{{- end }}
+{{- $manualNames := list }}
+{{- range $service := $enabled }}
+{{- $manualNames = append $manualNames $service.name }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $scope }}-dispatch-config
+  namespace: {{ $root.Release.Namespace }}
+data:
+{{- if $root.Values.applicationBuild.singleRun }}
+  backend-dispatch.js: |
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
+  build-fanout-dispatch.js: |
+{{ $root.Files.Get "files/build-fanout-dispatch.js" | indent 4 }}
+{{- end }}
+  azure-pr-check.js: |
+{{ $root.Files.Get "files/azure-pr-check.js" | indent 4 }}
+  config.json: |
+    {{ dict "initializeApplications" (default false $settings.dispatch.gitops.initializeApplications) "sharedPaths" $settings.dispatch.sharedPaths "targetBranch" $settings.dispatch.triggers.targetBranch "scope" $scope "sourceUrl" $settings.sourceUrl "env" $settings.env "testsEnabled" $settings.testsEnabled "fanoutPipeline" (printf "application-%s-build-fanout" $scope) "childPipeline" (printf "application-%s-service-build" $scope) "npmAuth" $frontend "catalog" $enabled "imageRepository" $settings.imageRepository "applicationNamePrefix" $settings.dispatch.gitops.applicationNamePrefix "applicationNameSuffix" $settings.dispatch.gitops.applicationNameSuffix "buildServiceAccount" $root.Values.serviceAccount.name "workspaceSize" $settings.workspaceSize "maxParallel" (int $settings.dispatch.maxParallel) "timeoutSeconds" (int $settings.dispatch.timeoutSeconds) "childTimeout" $settings.dispatch.childTimeout "versioning" $root.Values.versioning | toJson }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $scope }}-dispatcher
+  namespace: {{ $root.Release.Namespace }}
+imagePullSecrets:
+{{ $settings.dispatch.imagePullSecrets | toYaml | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $scope }}-dispatcher
+  namespace: {{ $root.Release.Namespace }}
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+{{- if $root.Values.applicationBuild.singleRun }}
+    verbs: [get, create]
+{{- else }}
+    verbs: [get, create, patch]
+{{- end }}
+{{- if $root.Values.applicationBuild.singleRun }}
+  - apiGroups: [tekton.dev]
+    resources: [pipelines]
+    resourceNames: [application-{{ $scope }}-build-fanout]
+    verbs: [get]
+{{- else }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $scope }}-dispatcher
+  namespace: {{ $root.Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $scope }}-dispatcher
+    namespace: {{ $root.Release.Namespace }}
+{{- if $root.Values.applicationBuild.singleRun }}
+  - kind: ServiceAccount
+    name: {{ $root.Values.serviceAccount.name }}
+    namespace: {{ $root.Release.Namespace }}
+{{- end }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $scope }}-dispatcher
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ ternary (printf "%s-build-dispatch" $scope) (printf "%s-dispatch-select" $scope) $root.Values.applicationBuild.singleRun }}
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - {name: services, type: string, default: {{ ternary (join "," $manualNames) "all" $root.Values.applicationBuild.singleRun | quote }}, description: "Comma-separated allowed service names or all"}
+{{- if $root.Values.applicationBuild.singleRun }}
+    - {name: source-url, type: string, default: {{ $settings.sourceUrl | quote }}}
+    - {name: env, type: string, default: {{ $settings.env | quote }}}
+    - {name: image-tag, type: string, default: "", description: {{ ternary "Leave empty: automatic semantic versioning rejects manual image tags" "Optional image tag for all selected services; empty uses the first eight source SHA characters" $root.Values.versioning.enabled | quote }}}
+{{- end }}
+    - {name: selection-mode, type: string, default: manual}
+    - {name: source-revision, type: string, default: {{ $settings.sourceRevision | quote }}}
+    - {name: source-commit, type: string, default: ""}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
+    - {name: target-commit, type: string, default: ""}
+  workspaces:
+    - name: git-credentials
+{{- if $root.Values.applicationBuild.singleRun }}
+      optional: true
+{{- end }}
+  results:
+    - name: services
+    - name: commit
+{{- if $root.Values.applicationBuild.singleRun }}
+    - name: pipeline-run
+{{- end }}
+  volumes:
+    - name: work
+      emptyDir: {}
+    - name: config
+      configMap:
+        name: {{ $scope }}-dispatch-config
+{{- if $root.Values.applicationBuild.singleRun }}
+    - name: default-git-credentials
+      secret:
+        secretName: git-credentials
+{{- end }}
+  stepTemplate:
+    volumeMounts:
+      - {name: work, mountPath: /work}
+      - {name: config, mountPath: /config, readOnly: true}
+    env:
+      - {name: MODE, value: $(params.selection-mode)}
+  steps:
+    - name: source
+      image: {{ $root.Values.images.git | quote }}
+{{- if $root.Values.applicationBuild.singleRun }}
+      volumeMounts:
+        - {name: default-git-credentials, mountPath: /credentials/git, readOnly: true}
+{{- end }}
+      env:
+        - {name: HOME, value: /work/home}
+        - {name: CREDENTIALS_PATH, value: $(workspaces.git-credentials.path)}
+        - {name: REVISION, value: $(params.source-revision)}
+        - {name: COMMIT, value: $(params.source-commit)}
+        - {name: TARGET_COMMIT, value: $(params.target-commit)}
+{{- if $root.Values.applicationBuild.singleRun }}
+        - {name: SOURCE_URL, value: $(params.source-url)}
+        - {name: BUILD_ENV, value: $(params.env)}
+{{- else }}
+        - {name: SOURCE_URL, value: {{ $settings.sourceUrl | quote }}}
+{{- end }}
+      script: |
+{{- if $root.Values.applicationBuild.singleRun }}
+        #!/bin/sh
+        set -eu
+        if [ -z "$CREDENTIALS_PATH" ]; then CREDENTIALS_PATH=/credentials/git; fi
+        printf '%s' "$SOURCE_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~%/-]+$' || { echo 'Invalid HTTPS source-url' >&2; exit 1; }
+        printf '%s' "$BUILD_ENV" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$' || { echo 'Invalid env' >&2; exit 1; }
+{{- end }}
+{{ $root.Files.Get "files/backend-select-source.sh" | indent 8 }}
+    - name: {{ ternary "create-fanout" "select" $root.Values.applicationBuild.singleRun }}
+      image: {{ $root.Values.images.nodejs24 | quote }}
+{{- if $root.Values.applicationBuild.singleRun }}
+      volumeMounts:
+        - {name: default-git-credentials, mountPath: /credentials/git, readOnly: true}
+{{- end }}
+      env:
+        - {name: ACTION, value: select}
+        - {name: NODE_USE_SYSTEM_CA, value: "1"}
+        - {name: PR_CREDENTIALS_PATH, value: $(workspaces.git-credentials.path)}
+        - {name: PR_ID, value: $(params.pr-id)}
+        - {name: PR_REVISION, value: $(params.source-revision)}
+        - {name: PR_TARGET_COMMIT, value: $(params.target-commit)}
+        - {name: SERVICES, value: $(params.services)}
+{{- if $root.Values.applicationBuild.singleRun }}
+        - {name: REVISION, value: $(params.source-revision)}
+        - {name: SOURCE_URL, value: $(params.source-url)}
+        - {name: BUILD_ENV, value: $(params.env)}
+        - {name: DISPATCHER_NAME, value: $(context.taskRun.name)}
+        - {name: IMAGE_TAG, value: $(params.image-tag)}
+        - {name: DISPATCHER_UID, value: $(context.taskRun.uid)}
+        - {name: NAMESPACE, value: {{ $root.Release.Namespace | quote }}}
+{{- end }}
+{{- if $root.Values.applicationBuild.singleRun }}
+      # Keep generated PipelineRun parameter expressions out of Tekton's script substitution.
+      command: [node]
+      args: [/config/build-fanout-dispatch.js]
+{{- else }}
+      script: |
+        #!/usr/bin/env node
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 8 }}
+{{- end }}
+{{- if $root.Values.applicationBuild.singleRun }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-{{ $scope }}-build
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/component: {{ $scope }}
+    app.kubernetes.io/part-of: application-build
+spec:
+  description: Start here to select services and launch their build, scan, gate, sign and GitOps graph.
+  params:
+    - {name: services, type: string, default: {{ join "," $manualNames | quote }}, description: "Comma-separated service names to build"}
+    - {name: source-url, type: string, default: {{ $settings.sourceUrl | quote }}}
+    - {name: source-revision, type: string, default: {{ $settings.sourceRevision | quote }}}
+    - {name: env, type: string, default: {{ $settings.env | quote }}}
+    - {name: source-commit, type: string, default: "", description: "Optional full SHA; empty resolves the source branch"}
+    - {name: image-tag, type: string, default: "", description: {{ ternary "Leave empty: automatic semantic versioning rejects manual image tags" "Optional image tag for all selected services; empty uses the first eight source SHA characters" $root.Values.versioning.enabled | quote }}}
+    - {name: selection-mode, type: string, default: manual, description: "Leave manual for console starts; PR triggers use diff"}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
+    - {name: target-commit, type: string, default: "", description: "Required only for PR diff selection"}
+  results:
+    - {name: build-pipeline-run, value: $(tasks.dispatch.results.pipeline-run)}
+    - {name: selected-services, value: $(tasks.dispatch.results.services)}
+    - {name: source-commit, value: $(tasks.dispatch.results.commit)}
+  tasks:
+    - name: dispatch
+      taskRef: {name: {{ $scope }}-build-dispatch}
+      params:
+        - {name: services, value: $(params.services)}
+        - {name: source-url, value: $(params.source-url)}
+        - {name: source-revision, value: $(params.source-revision)}
+        - {name: env, value: $(params.env)}
+        - {name: source-commit, value: $(params.source-commit)}
+        - {name: image-tag, value: $(params.image-tag)}
+        - {name: selection-mode, value: $(params.selection-mode)}
+        - {name: pr-id, value: $(params.pr-id)}
+        - {name: target-commit, value: $(params.target-commit)}
+{{- end }}
+{{- if not $root.Values.applicationBuild.singleRun }}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-service-settings
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - {name: service, type: string}
+    - {name: source-commit, type: string}
+    - {name: source-revision, type: string}
+  results:
+    - name: project
+    - name: containerfile
+    - name: context
+    - name: image
+    - name: commit
+  volumes:
+    - name: config
+      configMap:
+        name: {{ $scope }}-dispatch-config
+  steps:
+    - name: prepare
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+      env:
+        - {name: ACTION, value: prepare}
+        - {name: SERVICE, value: $(params.service)}
+        - {name: COMMIT, value: $(params.source-commit)}
+        - {name: REVISION, value: $(params.source-revision)}
+      script: |
+        #!/usr/bin/env node
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 8 }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-{{ $scope }}-service-build
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - {name: service, type: string}
+    - {name: source-commit, type: string}
+    - {name: source-revision, type: string}
+  results:
+    - {name: source-commit, value: $(tasks.settings.results.commit)}
+    - {name: image-url, value: $(tasks.build.results.image-url)}
+    - {name: image-digest, value: $(tasks.build.results.image-digest)}
+  workspaces:
+    - name: source
+    - name: git-credentials
+    - name: registry-auth
+{{- if $frontend }}
+    - name: npm-auth
+{{- end }}
+  tasks:
+    - name: settings
+      taskRef: {name: {{ $scope }}-service-settings}
+      params:
+        - {name: service, value: $(params.service)}
+        - {name: source-commit, value: $(params.source-commit)}
+        - {name: source-revision, value: $(params.source-revision)}
+    - name: clone
+      runAfter: [settings]
+      taskRef: {name: clone}
+      params:
+        - {name: url, value: {{ $settings.sourceUrl | quote }}}
+        - {name: revision, value: $(params.source-revision)}
+        - {name: commit, value: $(params.source-commit)}
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: git-credentials, workspace: git-credentials}
+{{- if $settings.testsEnabled }}
+    - name: test
+      runAfter: [clone]
+{{- if $settings.allowTestFailure }}
+      onError: continue
+{{- end }}
+      taskRef: {name: {{ ternary "frontend-unit-test" "unit-test" $frontend }}}
+      params:
+        - {name: project, value: $(tasks.settings.results.project)}
+      workspaces:
+        - {name: source, workspace: source}
+{{- if $frontend }}
+        - {name: npm-auth, workspace: npm-auth}
+{{- end }}
+{{- end }}
+    - name: build
+      runAfter: [{{ ternary "test" "clone" $settings.testsEnabled }}]
+      taskRef: {name: {{ ternary "build-image-dmz" "build-image" (and $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds) }}}
+      params:
+        - {name: image, value: $(tasks.settings.results.image)}
+        - {name: context, value: $(tasks.settings.results.context)}
+        - {name: containerfile, value: $(tasks.settings.results.containerfile)}
+        - name: build-args
+          value: {{ $settings.buildArgs | toJson }}
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: registry-auth, workspace: registry-auth}
+{{- if $frontend }}
+        - {name: npm-auth, workspace: npm-auth}
+{{- end }}
+    - name: scan
+      runAfter: [build]
+      taskRef: {name: scan-image}
+      params:
+        - {name: image, value: $(tasks.build.results.image-url)}
+    - name: gate
+      runAfter: [scan]
+      taskRef: {name: security-gate}
+      params:
+        - {name: image, value: $(tasks.build.results.image-url)}
+    - name: sign
+      runAfter: [gate]
+      taskRef: {name: sign-image}
+      params:
+        - {name: image, value: $(tasks.build.results.image-url)}
+      workspaces:
+        - {name: registry-auth, workspace: registry-auth}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-dispatch-run
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - {name: selected, type: string}
+    - {name: source-commit, type: string}
+    - {name: source-revision, type: string}
+    - {name: parent, type: string}
+  results:
+    - name: release-record
+  volumes:
+    - name: config
+      configMap:
+        name: {{ $scope }}-dispatch-config
+  steps:
+    - name: dispatch
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+      env:
+        - {name: ACTION, value: dispatch}
+        - {name: SELECTED, value: $(params.selected)}
+        - {name: COMMIT, value: $(params.source-commit)}
+        - {name: REVISION, value: $(params.source-revision)}
+        - {name: PARENT, value: $(params.parent)}
+        - {name: NAMESPACE, value: {{ $root.Release.Namespace | quote }}}
+      script: |
+        #!/usr/bin/env node
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 8 }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-{{ $scope }}-dispatch
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+    - {name: services, type: string, default: all, description: "Comma-separated allowed service names, or all"}
+    - {name: selection-mode, type: string, default: manual, description: "manual uses services; diff uses source-commit and target-commit"}
+    - {name: source-revision, type: string, default: {{ $settings.sourceRevision | quote }}}
+    - {name: source-commit, type: string, default: "", description: "Optional full source SHA; empty resolves source-revision HEAD"}
+    - {name: pr-id, type: string, default: "", description: "Azure PR ID; required for diff builds"}
+    - {name: target-commit, type: string, default: "", description: "Full target SHA required only for diff/PR selection"}
+  results:
+    - {name: source-commit, value: $(tasks.select.results.commit)}
+    - {name: selected-services, value: $(tasks.select.results.services)}
+    - {name: release-record, value: $(tasks.dispatch.results.release-record)}
+  workspaces:
+    - name: git-credentials
+  tasks:
+    - name: select
+      timeout: 10m0s
+      taskRef: {name: {{ $scope }}-dispatch-select}
+      params:
+        - {name: services, value: $(params.services)}
+        - {name: selection-mode, value: $(params.selection-mode)}
+        - {name: source-revision, value: $(params.source-revision)}
+        - {name: source-commit, value: $(params.source-commit)}
+        - {name: pr-id, value: $(params.pr-id)}
+        - {name: target-commit, value: $(params.target-commit)}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+    - name: dispatch
+      timeout: 11h5m0s
+      runAfter: [select]
+      taskRef: {name: {{ $scope }}-dispatch-run}
+      params:
+        - {name: selected, value: $(tasks.select.results.services)}
+        - {name: source-commit, value: $(tasks.select.results.commit)}
+        - {name: source-revision, value: $(params.source-revision)}
+        - {name: parent, value: $(context.pipelineRun.name)}
+{{- if $settings.dispatch.gitops.enabled }}
+    - name: update-gitops
+      runAfter: [dispatch]
+      taskRef: {name: {{ $scope }}-gitops-update}
+      params:
+        - {name: release-record, value: $(tasks.dispatch.results.release-record)}
+        - {name: source-commit, value: $(tasks.select.results.commit)}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- if and .Values.backendBuild.enabled .Values.backendBuild.dispatch.enabled }}
+{{ include "application.buildDispatcher" (dict "root" . "scope" "backend" "settings" .Values.backendBuild) }}
+{{- end }}
+{{- if and .Values.frontendRelease.enabled .Values.frontendRelease.dispatch.enabled }}
+---
+{{ include "application.buildDispatcher" (dict "root" . "scope" "frontend" "settings" .Values.frontendRelease) }}
+{{- end }}

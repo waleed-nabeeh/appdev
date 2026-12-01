@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-01",
+  "sourceCommit": "79fe1e7",
+  "renderedParity": {
+    "result": "identical",
+    "resources": 86,
+    "release": "release-pipeline",
+    "namespace": "devops",
+    "afterConfigurationRename": "identical"
+  },
+  "passed": [
+    "helm lint",
+    "application-build structural validation",
+    "versioning validation",
+    "ESO mappings validation",
+    "PVC cleanup validation",
+    "promotion and real local Git cross-branch/race checks",
+    "Keycloak validation",
+    "Foundation lint/render/package mocked-publication checks",
+    "Vault migration synthetic-secret tests"
+  ],
+  "javascriptSuitesPassed": [
+    "fanout",
+    "pr-selection",
+    "versioning",
+    "pvc-cleanup",
+    "promotion",
+    "argocd",
+    "prepare-values",
+    "onboarding"
+  ],
+  "limitations": [
+    "No customer cluster or Azure deployment was executed.",
+    "The shell PATH has no Node CLI. JavaScript suites were executed through the available Node REPL runtime; the standalone validate script requires Node.js 24 on the reviewer machine.",
+    "No live credential access, source repository permissions, service-hook delivery or application health was verified."
+  ],
+  "configurationPath": "config/application-build/values.yaml"
+}

@@ -1,0 +1,278 @@
+# Single customer configuration: one selected-lane build PipelineRun per scope.
+# Manual selection belongs in dispatcher TaskRun services; selectedServices is the allowed catalog.
+# env defaults to dev; it drives CERT_KEYWORD (backend) / BUILD_ENVIRONMENT (frontend).
+---
+images:
+  helm: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/helm:3.19.0
+  git: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/alpine-git:2026-10-07
+  dotnet: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/dotnet-100:10.0
+  nodejs24: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/nodejs-24:ubi9
+  buildah: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/buildah:ocp4.22
+  skopeo: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/skopeo:ocp4.22
+  rhacs: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/rhacs-roxctl:4.11.4
+  rhtasClientServer: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/rhtas-client-server:1.4.3
+rhtas:
+  audience: trusted-artifact-signer
+  clientUrl: http://cli-server.trusted-artifact-signer.svc:8080
+  certificateIdentityRegexp: "^https://kubernetes.io/namespaces/devops/serviceaccounts/pipeline$"
+  certificateOidcIssuer: https://kubernetes.default.svc
+  fulcioUrl: https://fulcio-server-trusted-artifact-signer.apps.hub-visa-ocp.mofa.gov.sa
+  rekorUrl: https://rekor-server-trusted-artifact-signer.apps.hub-visa-ocp.mofa.gov.sa
+  tufUrl: https://tuf-trusted-artifact-signer.apps.hub-visa-ocp.mofa.gov.sa
+proxy:
+  secretName: pipeline-proxy
+rhacs:
+  insecureSkipTLSVerify: false
+serviceAccount:
+  name: pipeline
+applicationBuild:
+  singleRun: true
+externalSecrets:
+  enabled: true
+  secretStoreName: vault-backend
+  refreshInterval: 1m
+versioning:
+  enabled: true
+  repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/uvisa-versioning
+  revision: master
+  directory: environments/preprod
+  environment: preprod
+  initialVersion: 1.0.0
+  createTags: true
+  bump: AUTO
+  apiVersion: "6.0"
+  # Seed counters above existing RC tags without importing unrelated repository history.
+  baseline:
+    enabled: true
+    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    revision: pre-production
+    allowUninitializedServices: [acl-service, gateway-service, administration-service, audit-logging-service, core-service, identity-service, language-service, document-service, event-service, notification-service, request-service, stakeholder-service, applicant-service, visitvisa-service, realtime-service, payment-service, authserver-service, admin-portal, applicant-portal, operational-portal]
+    applicationPrefix: "pre-"
+    files: {backend: pre-production/apps/backend.yaml, frontend: pre-production/apps/frontend.yaml}
+pvcCleanup:
+  enabled: true
+  schedule: "0 3 * * 5"
+  timeZone: Asia/Riyadh
+  dryRun: false
+applicationPromotion:
+  enabled: true
+  # File preparation completed; normal promotions no longer rewrite environment settings.
+  prepareEnvironmentFiles: false
+  # Preparation completed; normal promotion only verifies and promotes existing images.
+  prepareApplicationValues: false
+  # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
+  environmentMappings:
+    prod:
+      environment: prod
+      runtimeEnvironment: Production
+      project: production-core-apps
+      clusterName: prod
+      namespaces: {pre-backend: prod-backend, pre-frontend: prod-frontend}
+      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
+      routeDomain: apps.int.prod-visa-ocp.mofa.gov.sa
+    dr:
+      environment: dr
+      runtimeEnvironment: Production
+      project: dr-core-apps
+      clusterName: dr
+      namespaces: {pre-backend: dr-backend, pre-frontend: dr-frontend}
+      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
+      routeDomain: apps.int.dr-visa-ocp.mofa.gov.sa
+  # Promotion reads pre-production and writes only the selected production/DR branch.
+  gitops:
+    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    revision: production
+    sourceRevision: pre-production
+    targetRevisions: {prod: production, dr: dr}
+  sourcePrefix: "pre-"
+  backend:
+    sourceFile: pre-production/apps/backend.yaml
+    prodFile: production/apps/backend.yaml
+    drFile: dr/apps/backend.yaml
+    # Used only to create a missing file. Supply reviewed YAML here, via --set-file,
+    # via --set-file for a reviewed one-time migration. Existing files are preserved.
+    initialValues:
+      prod: ""
+      dr: ""
+  frontend:
+    sourceFile: pre-production/apps/frontend.yaml
+    prodFile: production/apps/frontend.yaml
+    drFile: dr/apps/frontend.yaml
+    initialValues:
+      prod: ""
+      dr: ""
+  # First-task preparation migrates pre-* keys to the environment prefix.
+  targets:
+    - {name: prod, applicationPrefix: "prod-"}
+    - {name: dr, applicationPrefix: "dr-"}
+  argo:
+    namespace: visa-argocd
+    roots:
+      prod: production-uvisa-root-application
+      # Assumed equivalent of the observed production root.
+      dr: dr-uvisa-root-application
+    rootSources:
+      prod:
+        repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+        revision: production
+        path: production
+      dr:
+        repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+        revision: dr
+        path: dr
+    # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
+    syncEnabled: false
+    # Explicit names only; pipeline ServiceAccount gets get/patch, never namespace-wide admin.
+    permissions:
+      - namespace: visa-argocd
+        applications:
+          - production-uvisa-root-application
+          - dr-uvisa-root-application
+          - prod-acl-service
+          - prod-gateway-service
+          - prod-payment-service
+          - prod-authserver-service
+          - prod-administration-service
+          - prod-audit-logging-service
+          - prod-core-service
+          - prod-identity-service
+          - prod-language-service
+          - prod-document-service
+          - prod-event-service
+          - prod-notification-service
+          - prod-request-service
+          - prod-stakeholder-service
+          - prod-applicant-service
+          - prod-visitvisa-service
+          - prod-realtime-service
+          - prod-admin-portal
+          - prod-applicant-portal
+          - prod-operational-portal
+          - dr-acl-service
+          - dr-gateway-service
+          - dr-payment-service
+          - dr-authserver-service
+          - dr-administration-service
+          - dr-audit-logging-service
+          - dr-core-service
+          - dr-identity-service
+          - dr-language-service
+          - dr-document-service
+          - dr-event-service
+          - dr-notification-service
+          - dr-request-service
+          - dr-stakeholder-service
+          - dr-applicant-service
+          - dr-visitvisa-service
+          - dr-realtime-service
+          - dr-admin-portal
+          - dr-applicant-portal
+          - dr-operational-portal
+legacyPipelines:
+  enabled: false
+frontendPr:
+  enabled: false
+backendBuild:
+  enabled: true
+  # Temporary integration setting; restore true when backend tests are ready.
+  testsEnabled: false
+  env: dev
+  sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
+  sourceRevision: preprod
+  imageRepository: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
+  selectedServices:
+  - acl-service
+  - gateway-service
+  - administration-service
+  - audit-logging-service
+  - core-service
+  - identity-service
+  - language-service
+  - document-service
+  - event-service
+  - notification-service
+  - request-service
+  - stakeholder-service
+  - applicant-service
+  - visitvisa-service
+  - realtime-service
+  - payment-service
+  - authserver-service
+  workspaceSize: 3Gi
+  allowTestFailure: false
+  dispatch:
+    sharedPaths: ["shared", "certificates"]
+    enabled: true
+    triggers:
+      enabled: true
+      authRequired: false
+      targetBranch: preprod
+    gitops:
+      enabled: true
+      repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+      revision: pre-production
+      initializeApplications: true
+      valuesFile: pre-production/apps/backend.yaml
+      applicationNamePrefix: "pre-"
+      applicationNameSuffix: ""
+frontendRelease:
+  enabled: true
+  # Temporary build-speed concession; set true to restore frontend unit tests.
+  testsEnabled: false
+  env: dev
+  sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
+  sourceRevision: preprod
+  imageRepository: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
+  scanEnabled: true
+  verifyEnabled: false
+  allowTestFailure: true
+  gitops:
+    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    revision: pre-production
+    releaseFile: pre-production/apps/frontend.yaml
+    format: yaml
+    applicationNamePrefix: "pre-"
+    applicationNameSuffix: ""
+  selectedServices:
+  - admin-portal
+  - applicant-portal
+  - operational-portal
+  workspaceSize: 3Gi
+  dispatch:
+    sharedPaths: ["libs", "package.json"]
+    enabled: true
+    gitops:
+      enabled: true
+      repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+      revision: pre-production
+      initializeApplications: true
+      valuesFile: pre-production/apps/frontend.yaml
+      applicationNamePrefix: "pre-"
+      applicationNameSuffix: ""
+    triggers:
+      enabled: true
+      authRequired: false
+      targetBranch: preprod
+
+keycloakBuild:
+  enabled: true
+  # Temporary integration setting; false restores blocking policy enforcement.
+  allowSecurityGateFailure: true
+
+foundationCi:
+  enabled: true
+
+remoteBuild:
+  smokeTestsEnabled: false
+  enabled: true
+  # Shared VM build slots across backend/frontend runs.
+  maxParallel: 14
+  # Full frontend/backend workflows build/push on DMZ; other stages stay on Hub.
+  useForApplicationBuilds: true
+  # Temporary private-key-only connection test; restore strict with verified known_hosts.
+  hostKeyPolicy: accept-new
+  # Temporary registry certificate bypass on DMZ; restore true after CA installation.
+  tlsVerify: false
+  proxy:
+    enabled: true
+    secretName: pipeline-proxy

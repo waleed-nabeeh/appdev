@@ -1,0 +1,54 @@
+{{- if .Values.legacyPipelines.enabled }}
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-promotion
+  labels:
+    app.kubernetes.io/part-of: customer-release-pipeline
+spec:
+  params:
+    - name: approved-image-repository
+      type: string
+    - name: approved-image-tag
+      type: string
+    - name: gitops-url
+      type: string
+    - name: gitops-revision
+      type: string
+      default: develop
+    - name: values-file
+      type: string
+  workspaces:
+    - name: registry-auth
+    - name: git-credentials
+  tasks:
+    - name: get-approved-image
+      taskRef:
+        name: get-approved-image
+      params:
+        - {name: repository, value: $(params.approved-image-repository)}
+        - {name: tag, value: $(params.approved-image-tag)}
+      workspaces:
+        - {name: registry-auth, workspace: registry-auth}
+    - name: verify-image
+      runAfter: [get-approved-image]
+      taskRef:
+        name: verify-image
+      params:
+        - {name: image, value: $(tasks.get-approved-image.results.image-url)}
+      workspaces:
+        - {name: registry-auth, workspace: registry-auth}
+    - name: update-helm-chart
+      runAfter: [verify-image]
+      taskRef:
+        name: update-helm-chart
+      params:
+        - {name: repository, value: $(params.gitops-url)}
+        - {name: revision, value: $(params.gitops-revision)}
+        - {name: values-file, value: $(params.values-file)}
+        - {name: image, value: $(params.approved-image-repository)}
+        - {name: image-digest, value: $(tasks.get-approved-image.results.image-digest)}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+
+{{- end }}

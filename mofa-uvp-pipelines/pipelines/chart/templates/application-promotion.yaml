@@ -1,0 +1,314 @@
+{{- if .Values.applicationPromotion.enabled }}
+{{- if and .Values.applicationPromotion.prepareEnvironmentFiles .Values.applicationPromotion.gitops.sourceRevision (ne .Values.applicationPromotion.gitops.sourceRevision .Values.applicationPromotion.gitops.revision) }}
+{{- fail "Cross-branch promotion requires reviewed target files; temporary environment preparation is not supported" }}
+{{- end }}
+{{- $root := . }}
+{{- range $scope := list "backend" "frontend" }}
+{{- $build := ternary $root.Values.backendBuild $root.Values.frontendRelease (eq $scope "backend") }}
+{{- $settings := index $root.Values.applicationPromotion $scope }}
+{{- $catalog := $root.Files.Get (printf "files/%s-services.json" $scope) | fromJsonArray }}
+{{- $enabled := list }}
+{{- $names := list }}
+{{- range $service := $catalog }}
+{{- if or (empty $build.selectedServices) (has $service.name $build.selectedServices) }}
+{{- $enabled = append $enabled $service }}
+{{- $names = append $names $service.name }}
+{{- end }}
+{{- end }}
+{{- $targets := list }}
+{{- range $target := $root.Values.applicationPromotion.targets }}
+{{- if not (has $target.name (list "prod" "dr")) }}{{ fail "Promotion target must be prod or dr" }}{{- end }}
+{{- $targets = append $targets (dict "name" $target.name "applicationPrefix" $target.applicationPrefix "file" (index $settings (printf "%sFile" $target.name)) "revision" (default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) $target.name))) }}
+{{- end }}
+{{- if ne (len $targets) 2 }}{{ fail "Promotion must include production and DR" }}{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $scope }}-promotion-code
+  namespace: {{ $root.Release.Namespace }}
+data:
+  promotion.json: |
+    {{ dict "initializeApplications" (default false $build.dispatch.gitops.initializeApplications) "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+  backend-dispatch.js: |
+{{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
+  promotion-argocd.js: |
+{{ $root.Files.Get "files/promotion-argocd.js" | indent 4 }}
+  promotion-prepare-values.js: |
+{{ $root.Files.Get "files/promotion-prepare-values.js" | indent 4 }}
+  prepare-application-values.js: |
+{{ $root.Files.Get "files/prepare-application-values.js" | indent 4 }}
+  application-promotion.js: |
+{{ $root.Files.Get "files/application-promotion.js" | indent 4 }}
+{{- range $phase := list "read-release-manifest" "get-approved-artifacts" "verify-image" "update-gitops" }}
+{{- $git := or (eq $phase "read-release-manifest") (eq $phase "update-gitops") }}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: {{ $scope }}-promotion-{{ $phase }}
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  params:
+{{- if $git }}
+    - {name: target-environment, type: string, default: prod, description: "prod or dr; only the selected environment is updated"}
+    - {name: initial-values, type: string, default: "", description: "Reviewed full target Helm values YAML; used only if the target file is missing"}
+{{- end }}
+{{- if eq $phase "read-release-manifest" }}
+    - {name: services, type: string, default: {{ join "," $names | quote }}}
+    - {name: gitops-commit, type: string, default: ""}
+{{- else }}
+    - {name: images, type: string}
+{{- end }}
+{{- if or (eq $phase "verify-image") (eq $phase "update-gitops") }}
+    - {name: digests, type: string}
+{{- end }}
+{{- if eq $phase "update-gitops" }}
+    - {name: verified-digests, type: string}
+    - {name: services, type: string}
+    - {name: source-commit, type: string}
+    - {name: base-commit, type: string}
+{{- end }}
+  results:
+{{- if eq $phase "read-release-manifest" }}
+    - name: source-commit
+    - name: base-commit
+    - name: services
+    - name: images
+    - name: applications
+{{- else if eq $phase "update-gitops" }}
+    - name: gitops-commit
+{{- else }}
+    - name: digests
+{{- end }}
+  volumes:
+    - name: work
+      emptyDir: {}
+{{- if $git }}
+    - name: git-credentials
+      secret: {secretName: git-credentials}
+{{- end }}
+{{- if ne $phase "read-release-manifest" }}
+    - name: registry-auth
+      secret: {secretName: registry-auth}
+{{- end }}
+    - name: config
+      projected:
+        sources:
+          - configMap: {name: {{ $scope }}-promotion-code}
+          - configMap: {name: gitops-yaml-code}
+  stepTemplate:
+    volumeMounts:
+      - {name: work, mountPath: /work}
+      - {name: config, mountPath: /config, readOnly: true}
+    env:
+      - {name: HOME, value: /work/home}
+      - {name: SCOPE, value: {{ $scope | quote }}}
+{{- if $git }}
+      - {name: INITIAL_VALUES, value: $(params.initial-values)}
+      - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
+      - {name: GITOPS_URL, value: {{ $root.Values.applicationPromotion.gitops.repository | quote }}}
+      - {name: GITOPS_BRANCH, value: {{ $root.Values.applicationPromotion.gitops.revision | quote }}}
+      - {name: GITOPS_SOURCE_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision | quote }}}
+      - {name: GITOPS_PROD_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) "prod") | quote }}}
+      - {name: GITOPS_DR_BRANCH, value: {{ default $root.Values.applicationPromotion.gitops.revision (index (default dict $root.Values.applicationPromotion.gitops.targetRevisions) "dr") | quote }}}
+      - {name: SOURCE_FILE, value: {{ $settings.sourceFile | quote }}}
+      - {name: PROD_FILE, value: {{ $settings.prodFile | quote }}}
+      - {name: DR_FILE, value: {{ $settings.drFile | quote }}}
+      - {name: SERVICES, value: $(params.services)}
+{{- if eq $phase "read-release-manifest" }}
+      - {name: APPROVED_COMMIT, value: $(params.gitops-commit)}
+      - {name: EMIT_SOURCE_RESULTS, value: "true"}
+      - {name: EMIT_PLAN_RESULTS, value: "true"}
+{{- else }}
+      - {name: APPROVED_COMMIT, value: $(params.source-commit)}
+      - {name: EXPECTED_BASE, value: $(params.base-commit)}
+      - {name: VERIFIED_DIGESTS, value: $(params.verified-digests)}
+{{- end }}
+{{- end }}
+{{- if ne $phase "read-release-manifest" }}
+      - {name: IMAGES, value: $(params.images)}
+{{- end }}
+{{- if or (eq $phase "verify-image") (eq $phase "update-gitops") }}
+      - {name: DIGESTS, value: $(params.digests)}
+{{- end }}
+  steps:
+{{- if $git }}
+    - name: read-preproduction
+      image: {{ $root.Values.images.git | quote }}
+      volumeMounts:
+        - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+      script: |
+{{ $root.Files.Get "files/promotion-clone.sh" | indent 8 }}
+    - name: plan-promotion
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      env: [{name: ACTION, value: plan}]
+      command: [node]
+      args: [/config/application-promotion.js]
+{{- else }}
+    - name: prepare-artifacts
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      env: [{name: ACTION, value: {{ ternary "prepare-images" "prepare-verification" (eq $phase "get-approved-artifacts") }}}]
+      command: [node]
+      args: [/config/application-promotion.js]
+{{- end }}
+{{- if eq $phase "get-approved-artifacts" }}
+    - name: resolve-images
+      image: {{ $root.Values.images.skopeo | quote }}
+      env: [{name: MODE, value: resolve}]
+      volumeMounts:
+        - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
+      script: |
+{{ $root.Files.Get "files/promotion-resolve.sh" | indent 8 }}
+    - name: emit-digests
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      env: [{name: ACTION, value: emit-digests}]
+      command: [node]
+      args: [/config/application-promotion.js]
+{{- else if eq $phase "verify-image" }}
+    - name: verify-images
+      image: {{ $root.Values.images.rhtasClientServer | quote }}
+      env:
+        - {name: HOME, value: /tmp/promotion-rhtas-home}
+      volumeMounts:
+        - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        mkdir -p "$HOME"
+        chmod 700 "$HOME"
+        authfile=/credentials/registry/config.json
+        if [ ! -f "$authfile" ]; then authfile=/credentials/registry/.dockerconfigjson; fi
+        test -s "$authfile"
+        export DOCKER_CONFIG="$(mktemp -d)"
+        cp "$authfile" "$DOCKER_CONFIG/config.json"
+        chmod 600 "$DOCKER_CONFIG/config.json"
+        curl --fail --silent --show-error --location \
+          "{{ $root.Values.rhtas.clientUrl }}/clients/linux/cosign-amd64.gz" --output /tmp/promotion-cosign.gz
+        gzip --decompress /tmp/promotion-cosign.gz
+        chmod +x /tmp/promotion-cosign
+        /tmp/promotion-cosign initialize --mirror="{{ $root.Values.rhtas.tufUrl }}" --root="{{ $root.Values.rhtas.tufUrl }}/root.json"
+        while IFS=$'\t' read -r service repository tag digest; do
+          printf 'Verifying %s:%s at %s\n' "$repository" "$tag" "$digest"
+          /tmp/promotion-cosign verify \
+            --certificate-identity-regexp="{{ $root.Values.rhtas.certificateIdentityRegexp }}" \
+            --certificate-oidc-issuer="{{ $root.Values.rhtas.certificateOidcIssuer }}" \
+            "$repository@$digest"
+        done < /work/resolved.tsv
+        printf '%s' "$DIGESTS" > /tekton/results/digests
+{{- else if eq $phase "update-gitops" }}
+    - name: recheck-tags
+      image: {{ $root.Values.images.skopeo | quote }}
+      env: [{name: MODE, value: recheck}]
+      volumeMounts:
+        - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
+      script: |
+{{ $root.Files.Get "files/promotion-resolve.sh" | indent 8 }}
+    - name: update-gitops
+      image: {{ $root.Values.images.nodejs24 | quote }}
+      env: [{name: ACTION, value: update}]
+      command: [node]
+      args: [/config/application-promotion.js]
+    - name: push-production-and-dr
+      image: {{ $root.Values.images.git | quote }}
+      script: |
+{{ $root.Files.Get "files/promotion-push.sh" | indent 8 }}
+{{- end }}
+{{- end }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-{{ $scope }}-promotion
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: application-promotion
+    app.kubernetes.io/component: {{ $scope }}
+spec:
+  description: Verify approved preproduction images, initialize a missing target from reviewed values, update only PROD or manually selected DR, then sync Argo CD and wait for health.
+  params:
+    - {name: sync-argocd, type: string, default: {{ $root.Values.applicationPromotion.argo.syncEnabled | toString | quote }}, description: "true deploys through Argo; false updates GitOps only and needs no Argo inputs"}
+    - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
+    - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
+  results:
+    - {name: deployment-status, value: $(tasks.argocd-sync.results.deployment-status)}
+    - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
+    - {name: services, value: $(tasks.read-release-manifest.results.services)}
+    - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
+  tasks:
+{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
+    - name: prepare-application-values
+      when:
+        - {input: $(params.target-environment), operator: in, values: [prod]}
+      taskRef: {name: {{ $scope }}-promotion-prepare-application-values}
+      params:
+        - {name: sync-argocd, value: $(params.sync-argocd)}
+        - {name: services, value: $(params.services)}
+{{- end }}
+{{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
+    - name: prepare-environment-values
+      taskRef: {name: {{ $scope }}-promotion-prepare-environment-values}
+      params:
+        - {name: sync-argocd, value: $(params.sync-argocd)}
+        - {name: gitops-commit, value: ""}
+{{- end }}
+    - name: validate-deployment
+{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
+      runAfter: [prepare-application-values]
+{{- else if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
+      runAfter: [prepare-environment-values]
+{{- end }}
+      taskRef: {name: {{ $scope }}-promotion-argocd}
+      params:
+        - {name: sync-enabled, value: $(params.sync-argocd)}
+        - {name: action, value: validate}
+        - {name: gitops-commit, value: ""}
+        - {name: services, value: $(params.services)}
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: argo-namespace, value: ""}
+        - {name: argo-root-application, value: ""}
+    - name: read-release-manifest
+      runAfter: [validate-deployment]
+      taskRef: {name: {{ $scope }}-promotion-read-release-manifest}
+      params:
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: initial-values, value: ""}
+        - {name: services, value: $(params.services)}
+        - {name: gitops-commit, value: ""}
+    - name: get-approved-artifacts
+      runAfter: [read-release-manifest]
+      taskRef: {name: {{ $scope }}-promotion-get-approved-artifacts}
+      params:
+        - {name: images, value: $(tasks.read-release-manifest.results.images)}
+    - name: verify-image
+      runAfter: [get-approved-artifacts]
+      taskRef: {name: {{ $scope }}-promotion-verify-image}
+      params:
+        - {name: images, value: $(tasks.read-release-manifest.results.images)}
+        - {name: digests, value: $(tasks.get-approved-artifacts.results.digests)}
+    - name: update-gitops
+      runAfter: [verify-image]
+      taskRef: {name: {{ $scope }}-promotion-update-gitops}
+      params:
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: initial-values, value: ""}
+        - {name: services, value: $(tasks.read-release-manifest.results.services)}
+        - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
+        - {name: base-commit, value: $(tasks.read-release-manifest.results.base-commit)}
+        - {name: images, value: $(tasks.read-release-manifest.results.images)}
+        - {name: digests, value: $(tasks.get-approved-artifacts.results.digests)}
+        - {name: verified-digests, value: $(tasks.verify-image.results.digests)}
+    - name: argocd-sync
+      runAfter: [update-gitops]
+      taskRef: {name: {{ $scope }}-promotion-argocd}
+      params:
+        - {name: sync-enabled, value: $(params.sync-argocd)}
+        - {name: action, value: sync}
+        - {name: images, value: $(tasks.read-release-manifest.results.images)}
+        - {name: target-environment, value: $(params.target-environment)}
+        - {name: argo-namespace, value: ""}
+        - {name: argo-root-application, value: ""}
+        - {name: applications, value: $(tasks.read-release-manifest.results.applications)}
+        - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
+{{- end }}
+{{- end }}

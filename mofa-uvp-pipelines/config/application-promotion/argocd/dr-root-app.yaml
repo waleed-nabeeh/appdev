@@ -1,0 +1,39 @@
+# One-time root wiring; commit to the argocd repository before live synchronization.
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dr-uvisa-root-application
+  namespace: visa-argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+  labels:
+    unifiedvisaplatform.mofa.gov.sa/environment: dr
+spec:
+  project: dr-uvisa-app-infrastructure
+  destination:
+    namespace: visa-argocd
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ApplyOutOfSyncOnly=true
+  sources: null
+  source:
+    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    targetRevision: dr
+    path: dr
+    helm:
+      version: v3
+      valueFiles:
+      - apps/global.yaml
+      - apps/infrastructure-apps.yaml
+      - apps/core-apps.yaml
+      - apps/external-secrets.yaml
+      - apps/matomo.yaml
+      - apps/appian.yaml
+      - apps/drupal.yaml
+      - apps/rdi.yaml
+      - apps/config-maps.yaml
+      - apps/backend.yaml
+      - apps/frontend.yaml
