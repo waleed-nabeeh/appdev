@@ -10,5 +10,11 @@
     "description"
   ],
   "copiedTrackedFiles": 90,
-  "repositoryLayout": "config/ contains application build and promotion configuration"
+  "repositoryLayout": "config/ contains application build and promotion configuration",
+  "postExportChanges": [
+    "project-owned config directory naming",
+    "removed all automatic Application/environment/file initialization",
+    "removed unused legacy, preparation, migration and image-copy handover assets",
+    "application values used for testing moved to tests/fixtures"
+  ]
 }

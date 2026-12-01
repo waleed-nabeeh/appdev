@@ -1,6 +1,3 @@
-legacyPipelines:
-  enabled: false
-
 serviceAccount:
   name: pipeline
 
@@ -39,9 +36,6 @@ pvcCleanup:
 
 applicationPromotion:
   enabled: false
-  prepareEnvironmentFiles: false
-  prepareApplicationValues: false
-  environmentMappings: {}
   argo:
     namespace: ""
     roots: {prod: "", dr: ""}
@@ -59,14 +53,10 @@ applicationPromotion:
     - name: dr
       applicationPrefix: "pre-"
   backend:
-    # Optional reviewed YAML documents for creating a missing target file once.
-    initialValues: {prod: "", dr: ""}
     sourceFile: app-chart/backend.yaml
     prodFile: app-chart/prod-backend.yaml
     drFile: app-chart/dr-backend.yaml
   frontend:
-    # Optional reviewed YAML documents for creating a missing target file once.
-    initialValues: {prod: "", dr: ""}
     sourceFile: app-chart/frontend.yaml
     prodFile: app-chart/prod-frontend.yaml
     drFile: app-chart/dr-frontend.yaml
@@ -148,17 +138,6 @@ frontendRelease:
     applicationNamePrefix: ""
     applicationNameSuffix: "-dev"
 
-frontendPr:
-  enabled: false
-  targetBranch: pre-prod
-  sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_UnifiedVisaPlatform.Frontend
-  proxyImage: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/nginx-unprivileged:1.28.1-alpine3.23
-  webhookAuthSecretName: frontend-pr-webhook-auth
-  gitops:
-    repository: ""
-    revision: dev
-    valuesFile: development/apps/core-apps.yaml
-
 proxy:
   secretName: pipeline-proxy
 
@@ -206,7 +185,6 @@ foundationCi:
 
 # Only image build/push runs on the VM; all other stages stay on Hub.
 remoteBuild:
-  smokeTestsEnabled: false
   enabled: false
   useForApplicationBuilds: false
   frontendDiagnosticImage: ""

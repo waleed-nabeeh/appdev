@@ -2,11 +2,16 @@
   "date": "2026-12-01",
   "sourceCommit": "79fe1e7",
   "renderedParity": {
-    "result": "identical",
-    "resources": 86,
+    "result": "active resource surface preserved after documented initialization removal",
+    "sourceResources": 86,
+    "resources": 85,
     "release": "release-pipeline",
     "namespace": "devops",
-    "afterConfigurationRename": "identical"
+    "intentionalChanges": [
+      "removed unused backend-gitops-base Task",
+      "removed application initialization/defaults/seed inputs",
+      "removed disabled legacy and one-time migration/preparation tooling"
+    ]
   },
   "passed": [
     "helm lint",
@@ -17,7 +22,7 @@
     "promotion and real local Git cross-branch/race checks",
     "Keycloak validation",
     "Foundation lint/render/package mocked-publication checks",
-    "Vault migration synthetic-secret tests"
+    "strict existing-application-only update tests for 17 backend and 3 frontend services"
   ],
   "javascriptSuitesPassed": [
     "fanout",
@@ -26,13 +31,13 @@
     "pvc-cleanup",
     "promotion",
     "argocd",
-    "prepare-values",
-    "onboarding"
+    "no-initialization"
   ],
   "limitations": [
     "No customer cluster or Azure deployment was executed.",
     "The shell PATH has no Node CLI. JavaScript suites were executed through the available Node REPL runtime; the standalone validate script requires Node.js 24 on the reviewer machine.",
     "No live credential access, source repository permissions, service-hook delivery or application health was verified."
   ],
-  "configurationPath": "config/application-build/values.yaml"
+  "configurationPath": "config/application-build/values.yaml",
+  "unresolvedLocalMarkdownLinks": 0
 }

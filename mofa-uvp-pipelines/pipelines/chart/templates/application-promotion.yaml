@@ -1,7 +1,4 @@
 {{- if .Values.applicationPromotion.enabled }}
-{{- if and .Values.applicationPromotion.prepareEnvironmentFiles .Values.applicationPromotion.gitops.sourceRevision (ne .Values.applicationPromotion.gitops.sourceRevision .Values.applicationPromotion.gitops.revision) }}
-{{- fail "Cross-branch promotion requires reviewed target files; temporary environment preparation is not supported" }}
-{{- end }}
 {{- $root := . }}
 {{- range $scope := list "backend" "frontend" }}
 {{- $build := ternary $root.Values.backendBuild $root.Values.frontendRelease (eq $scope "backend") }}
@@ -29,15 +26,11 @@ metadata:
   namespace: {{ $root.Release.Namespace }}
 data:
   promotion.json: |
-    {{ dict "initializeApplications" (default false $build.dispatch.gitops.initializeApplications) "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "environmentMappings" $root.Values.applicationPromotion.environmentMappings "initialValues" $settings.initialValues "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
+    {{ dict "environmentFiles" (dict "prod" (list $root.Values.applicationPromotion.backend.prodFile $root.Values.applicationPromotion.frontend.prodFile) "dr" (list $root.Values.applicationPromotion.backend.drFile $root.Values.applicationPromotion.frontend.drFile)) "argo" (dict "namespace" $root.Values.applicationPromotion.argo.namespace "roots" $root.Values.applicationPromotion.argo.roots "rootSources" $root.Values.applicationPromotion.argo.rootSources) "sourceRevision" (default $root.Values.applicationPromotion.gitops.revision $root.Values.applicationPromotion.gitops.sourceRevision) "sourceFile" $settings.sourceFile "sourcePrefix" $root.Values.applicationPromotion.sourcePrefix "targets" $targets "catalog" $enabled "imageRepository" $build.imageRepository | toJson }}
   backend-dispatch.js: |
 {{ $root.Files.Get "files/backend-dispatch.js" | indent 4 }}
   promotion-argocd.js: |
 {{ $root.Files.Get "files/promotion-argocd.js" | indent 4 }}
-  promotion-prepare-values.js: |
-{{ $root.Files.Get "files/promotion-prepare-values.js" | indent 4 }}
-  prepare-application-values.js: |
-{{ $root.Files.Get "files/prepare-application-values.js" | indent 4 }}
   application-promotion.js: |
 {{ $root.Files.Get "files/application-promotion.js" | indent 4 }}
 {{- range $phase := list "read-release-manifest" "get-approved-artifacts" "verify-image" "update-gitops" }}
@@ -52,7 +45,6 @@ spec:
   params:
 {{- if $git }}
     - {name: target-environment, type: string, default: prod, description: "prod or dr; only the selected environment is updated"}
-    - {name: initial-values, type: string, default: "", description: "Reviewed full target Helm values YAML; used only if the target file is missing"}
 {{- end }}
 {{- if eq $phase "read-release-manifest" }}
     - {name: services, type: string, default: {{ join "," $names | quote }}}
@@ -105,7 +97,6 @@ spec:
       - {name: HOME, value: /work/home}
       - {name: SCOPE, value: {{ $scope | quote }}}
 {{- if $git }}
-      - {name: INITIAL_VALUES, value: $(params.initial-values)}
       - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
       - {name: GITOPS_URL, value: {{ $root.Values.applicationPromotion.gitops.repository | quote }}}
       - {name: GITOPS_BRANCH, value: {{ $root.Values.applicationPromotion.gitops.revision | quote }}}
@@ -225,7 +216,7 @@ metadata:
     app.kubernetes.io/part-of: application-promotion
     app.kubernetes.io/component: {{ $scope }}
 spec:
-  description: Verify approved preproduction images, initialize a missing target from reviewed values, update only PROD or manually selected DR, then sync Argo CD and wait for health.
+  description: Verify existing preproduction images, update selected images in existing PROD or DR values, then optionally sync Argo CD and wait for health.
   params:
     - {name: sync-argocd, type: string, default: {{ $root.Values.applicationPromotion.argo.syncEnabled | toString | quote }}, description: "true deploys through Argo; false updates GitOps only and needs no Argo inputs"}
     - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
@@ -236,28 +227,7 @@ spec:
     - {name: services, value: $(tasks.read-release-manifest.results.services)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
-{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
-    - name: prepare-application-values
-      when:
-        - {input: $(params.target-environment), operator: in, values: [prod]}
-      taskRef: {name: {{ $scope }}-promotion-prepare-application-values}
-      params:
-        - {name: sync-argocd, value: $(params.sync-argocd)}
-        - {name: services, value: $(params.services)}
-{{- end }}
-{{- if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
-    - name: prepare-environment-values
-      taskRef: {name: {{ $scope }}-promotion-prepare-environment-values}
-      params:
-        - {name: sync-argocd, value: $(params.sync-argocd)}
-        - {name: gitops-commit, value: ""}
-{{- end }}
     - name: validate-deployment
-{{- if $root.Values.applicationPromotion.prepareApplicationValues }}
-      runAfter: [prepare-application-values]
-{{- else if $root.Values.applicationPromotion.prepareEnvironmentFiles }}
-      runAfter: [prepare-environment-values]
-{{- end }}
       taskRef: {name: {{ $scope }}-promotion-argocd}
       params:
         - {name: sync-enabled, value: $(params.sync-argocd)}
@@ -272,7 +242,6 @@ spec:
       taskRef: {name: {{ $scope }}-promotion-read-release-manifest}
       params:
         - {name: target-environment, value: $(params.target-environment)}
-        - {name: initial-values, value: ""}
         - {name: services, value: $(params.services)}
         - {name: gitops-commit, value: ""}
     - name: get-approved-artifacts
@@ -291,7 +260,6 @@ spec:
       taskRef: {name: {{ $scope }}-promotion-update-gitops}
       params:
         - {name: target-environment, value: $(params.target-environment)}
-        - {name: initial-values, value: ""}
         - {name: services, value: $(tasks.read-release-manifest.results.services)}
         - {name: source-commit, value: $(tasks.read-release-manifest.results.source-commit)}
         - {name: base-commit, value: $(tasks.read-release-manifest.results.base-commit)}

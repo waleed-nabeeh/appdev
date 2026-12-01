@@ -57,7 +57,7 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(config['workspaceSize'] == '3Gi', 'Incorrect storage settings')
   check(config['testsEnabled'] == false, 'Customer tests must be temporarily disabled for both scopes')
   check(config['applicationNamePrefix'] == 'pre-' && config['applicationNameSuffix'] == '', 'GitOps must target pre- application names')
-  gitops_apps = YAML.load_file("config/backend-gitops/#{scope}-preproduction.yaml").fetch('argocd-applications').fetch('applications')
+  gitops_apps = YAML.load_file("tests/fixtures/application-values/#{scope}-preproduction.yaml").fetch('argocd-applications').fetch('applications')
   config['catalog'].each do |service|
     next unless gitops_apps.key?('pre-' + service['name']) # Historical deployment fixture covers the original service set.
     image = gitops_apps.fetch('pre-' + service['name']).fetch('overrideValues').fetch('image')

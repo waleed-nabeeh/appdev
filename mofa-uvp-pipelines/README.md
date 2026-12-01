@@ -14,7 +14,7 @@ namespace **devops**.
 | pipelines/chart | Helm chart, Tekton resources and embedded scripts |
 | config/application-build | Active customer values, manual run examples, NuGet configuration and operating guides |
 | config/application-promotion | Promotion guide, reviewed root Application examples and environment reference values |
-| config/backend-gitops | Historical application-value fixtures used by validation; not live deployment inputs |
+| tests/fixtures/application-values | Historical application-value fixtures used only by tests |
 | tests | Application, promotion, Vault/ESO, cleanup, Keycloak and Foundation checks |
 | scripts | Standalone validation and optional comparison with the source checkout |
 
@@ -33,12 +33,25 @@ names; the six pipeline Secrets are synchronized from Vault through ESO.
 - application-foundation-ci (R2 use)
 
 All 17 backend services and 3 frontend portals are enabled. Legacy validation,
-release and DMZ smoke pipelines are disabled. Their optional source templates are
-retained for compatibility; the active customer rendering contains eight Pipelines.
-Temporary environment/application preparation is disabled, including automatic
-initial-image builds inside promotion. Shared Tasks required by active pipelines
+release and DMZ smoke pipelines are disabled. Their unrelated source templates and scripts have been removed; the active customer
+rendering contains eight Pipelines.
+Temporary environment/application preparation and all automatic Application/file
+initialization code are removed, including initial-image builds inside promotion. Shared Tasks required by active pipelines
 remain installed. This repository does not implement R2 release-manifest approval
 or automatic release-branch orchestration.
+
+
+## Handover cleanup
+
+Only existing Application definitions may be updated. Missing preprod/PROD/DR
+entries or files must be created through a separately reviewed GitOps change.
+Normal builds/promotions do not infer application deployment settings or remove
+digest pins. Version counters/records still initialize as designed; Vault/ESO
+synchronization is retained. One-time Vault migration, image-copy references,
+preparation tooling and unused legacy pipelines/Tasks are outside this handover.
+The cleanup comparison script permits only the documented initialization/code
+changes and removal of the unused backend-gitops-base Task; it is no longer a
+claim of byte-identical rendering against the earlier source.
 
 ## Branch and repository mapping
 
@@ -69,7 +82,7 @@ prove deployed application health.
 ## Validate and apply
 
 Requirements: Helm 3 compatible with the existing installation, Ruby with its
-standard libraries, Python 3 for migration checks, and Node.js 24 for JS tests.
+standard libraries, and Node.js 24 for JS tests.
 No npm install is required; the vendored YAML parser and its license are included.
 
 ```bash

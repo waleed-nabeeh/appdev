@@ -1,7 +1,7 @@
 # Network Access for Application Builds and Image Imports
 
 Reviewed: 2026-11-09. This is a preparation allowlist based on the supplied
-frontend/backend source snapshots, the current pipeline values, image-copy
+frontend/backend source snapshots and the current pipeline values, with platform
 commands and vendor documentation. It is not evidence that the customer firewall
 rules are installed or that a complete disconnected build has passed.
 
@@ -110,7 +110,7 @@ registry.access.redhat.com/hi/nginx:1.30.3-fips
 registry.access.redhat.com/ubi9/nodejs-24:9.8-1782938304
 ```
 
-Maintain copy commands in [the image-copy README](../../tools/image-copy/README.md).
+Image mirroring is a platform prerequisite managed outside this pipeline repository.
 Once imported, Hub builds should pull these images from internal Quay.
 
 ## Conditional External Downloads

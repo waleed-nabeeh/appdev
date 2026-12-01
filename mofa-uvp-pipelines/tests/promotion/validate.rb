@@ -20,18 +20,9 @@ check(customer_values.dig('gitops', 'revision') == 'production', 'Customer promo
   check(settings['sourceFile'] == "pre-production/apps/#{scope}.yaml", 'Customer preprod source must be explicit')
   %w[prod dr].each do |environment|
     check(settings[environment + 'File'] == "#{environment == 'prod' ? 'production' : 'dr'}/apps/#{scope}.yaml", 'Customer target path must be explicit')
-    check(settings.fetch('initialValues').key?(environment), 'Expose first-run initial values in customer configuration')
   end
 end
 command = %w[helm template release-pipeline pipelines/chart -n devops -f config/application-build/values.yaml]
-temporary = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareApplicationValues=true')).compact
-%w[backend frontend].each do |scope|
-  p = temporary.find { |d| d['kind']=='Pipeline' && d.dig('metadata','name')=="application-#{scope}-promotion" }
-  check(p.dig('spec','tasks',0,'name')=='prepare-application-values','Temporary preparation must run first')
-  check(p.dig('spec','tasks',0,'when',0,'values')==['prod'],'Preparation must not change DR')
-  task = temporary.find { |d| d['kind']=='Task' && d.dig('metadata','name')=="#{scope}-promotion-prepare-application-values" }
-  check(task && task.to_json.include?('sync-argocd=false'),'Preparation must require Git-only mode')
-end
 docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }
@@ -83,18 +74,11 @@ docs = YAML.load_stream(run(*command)).compact
   check(pipeline['tasks'].find { |t| t['name'] == 'update-gitops' }['params'].any? { |p| p['name'] == 'verified-digests' && p['value'] == '$(tasks.verify-image.results.digests)' }, 'Only verified artifact results may update GitOps')
 end
 check(docs.none? { |d| d['kind'] == 'Task' && d.dig('metadata', 'name').end_with?('-prepare-environment-values') }, 'Disabled preparation Task must not be installed')
-prepared_docs = YAML.load_stream(run(*command, '--set', 'applicationPromotion.prepareEnvironmentFiles=true', '--set', 'applicationPromotion.gitops.sourceRevision=production')).compact
-%w[backend frontend].each do |scope|
-  pipeline = prepared_docs.find { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-promotion" }
-  check(pipeline['spec']['tasks'].first['name'] == 'prepare-environment-values', 'Explicit preparation opt-in must restore the first Task')
-  check(pipeline['spec']['tasks'][1]['runAfter'] == ['prepare-environment-values'], 'Preparation opt-in dependency missing')
-  check(prepared_docs.any? { |d| d['kind'] == 'Task' && d.dig('metadata', 'name') == "#{scope}-promotion-prepare-environment-values" }, 'Preparation opt-in definition missing')
-end
 permissions = docs.select { |d| d['kind'] == 'Role' && d.dig('metadata', 'namespace') == 'visa-argocd' }
 check(permissions.size == 1, 'Expected one explicit Argo namespace Role')
 rule = permissions.first['rules'].first
 check(rule['verbs'] == %w[get patch] && rule['resourceNames'].size == 42 && !rule['resourceNames'].include?('*'), 'Grant only 2 roots and 40 selected child names')
-check(customer_values['prepareEnvironmentFiles'] == false && customer_values['prepareApplicationValues'] == false, 'Both temporary preparation modes must be disabled')
+check(!customer_values.key?('prepareEnvironmentFiles') && !customer_values.key?('prepareApplicationValues'), 'Preparation controls must be removed')
 check(docs.none? { |d| d['kind'] == 'Task' && d.dig('metadata','name').end_with?('-prepare-application-values') }, 'Temporary application preparation Tasks must not be installed')
 %w[production dr].each do |environment|
   root = YAML.load_file("config/application-promotion/argocd/#{environment}-root-app.yaml")

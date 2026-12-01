@@ -54,30 +54,22 @@ Action: restore tests and the agreed blocking failure policy after application-t
 fixes; agree SAST scope and implementation. Acceptance: deliberately failing backend
 and frontend tests block GitOps; source-quality failures block where required.
 
-### H05 — High: application initialization is still active after preparation removal
+### H05 — Closed in source: automatic Application initialization removed
 
-Evidence: both `dispatch.gitops.initializeApplications` flags remain true even though
-prepareApplicationValues and prepareEnvironmentFiles are false. In
-`pipelines/chart/files/backend-gitops-update.js`, missing Applications can be copied
-from application-defaults.yaml, image repositories normalized and existing digest
-pins removed after a successful build. In `application-promotion.js`, a missing
-target Application can be synthesized from preprod using environmentMappings.
-
-Impact: normal image updates can still introduce deployment configuration using
-assumed routes, namespaces, cluster aliases, ports, mounts and Secret references.
-Removal of the visible preparation Task did not remove this independent behavior.
-
-Action: after all real application definitions are reviewed and present, consider
-setting both initialization flags false through a separately tested change. Until
-then document and approve this behavior explicitly. Acceptance: an ordinary update
-changes selected images only; a missing application fails clearly instead of creating
-an unreviewed production definition. This review does not disable the flags.
+The handover cleanup removed the flags, defaults, environment preparation, missing
+file seeding and application synthesis/repair code, rather than only disabling a
+visible Task. Normal build/promotion updates now require reviewed Application
+entries. A missing entry/file or existing digest pin fails without mutation.
+Tests cover all 17 backend and 3 frontend names, strict image-only changes,
+missing-entry rejection and preservation of deployment settings and digest pins.
+Version record initialization remains required functionality and is retained.
+Live application definitions still require inspection under H12.
 
 ### H06 — High: verified digest is not persisted as the deployment identity
 
 Evidence: promotion resolves and verifies sha256 digests and rechecks tag movement,
 but `application-promotion.js` writes repository and tag to GitOps. The build updater
-also writes a tag and, with initialization enabled, removes an existing digest pin.
+also writes a tag. Existing digest pins now fail instead of being removed.
 
 Impact: a tag can move after the last verification and before a later image pull.
 Allowing legacy/custom tags is supported as requested, but naming does not ensure
@@ -155,12 +147,13 @@ execution images use mutable tags. Establish review/validation automation, compa
 OpenShift/Pipelines/GitOps/ESO version inventory and a chart version/publication policy.
 Do not add a second competing Helm release or Argo owner during migration.
 
-### H14 — Low: three documentation links are not self-contained
+### H14 — Closed in source: unrelated transfer/migration tooling removed
 
-`config/application-build/README.md` contains two links, and README-network-access.md
-one link, to `../../tools/image-copy/README.md`; that tool directory is not in this
-repository. Supply the approved platform image-mirroring guide or replace those
-links before polished handover. Runtime chart rendering is not affected.
+Legacy disabled pipeline templates, temporary preparation scripts/defaults,
+unused backend-gitops-base Task, one-time Vault migration tooling and unrelated
+image-copy links were removed. Historical application examples now live under
+tests/fixtures, not deployment config. Runtime ESO mappings and pipeline credential
+consumption are preserved. The package handover excludes Vault lifecycle work.
 
 ### H15 — Operational: Vault/PAT lifecycle and builder availability
 
@@ -174,31 +167,32 @@ and an escalation owner before full parallel build testing.
 ## Scope distinction
 
 All 17 backend catalog lanes, three frontend lanes, shared-path/multi-service
-selection, repository migration, separate PROD/DR promotion and the disabled
-preparation graph are present in source. This does not establish all three original
+selection, repository migration and separate PROD/DR promotion are present in
+source; application initialization/preparation has now been removed. This does not establish all three original
 blockers closed: live service coverage needs evidence, automatic release/* strategy
 remains R2 scope, and superseded-build handling remains open. Do not represent the
 preprod-branch interim agreement as implemented release-manifest orchestration.
 
-## Validation executed for this review
+## Validation executed after handover cleanup
 
-- Helm lint passed; source/new chart render comparison remained identical: 86 resources,
-  including eight Pipelines, using release-pipeline/devops.
+- Helm lint passed. Comparison with the earlier source preserves the active
+  resource surface after explicit removal of initialization/code/seed inputs and
+  the unused backend-gitops-base Task: 85 resources and eight Pipelines.
 - Ruby checks passed for application graph, versioning, ESO, PVC cleanup, promotion,
   actual local Git race/cross-branch scenarios, Keycloak and Foundation.
-- Python synthetic-secret migration checks passed.
-- Eight JavaScript suites passed through the available Node runtime: fanout,
-  PR selection, versioning, cleanup, promotion, Argo, preparation and onboarding.
+- Seven JavaScript suites passed through the available Node runtime: fanout,
+  PR selection, versioning, cleanup, promotion, Argo and strict no-initialization.
 - `ruby scripts/validate.rb` reached its Node CLI prerequisite and exited nonzero
   because no Node executable is on this host's shell PATH. It was not a full script
   pass; the JS suites were run separately. Reviewers need Node.js 24 to run it as-is.
-- Three unresolved Markdown link occurrences were found. No customer cluster,
-  Azure repository permissions, policies or application health was accessed.
+- No unresolved local Markdown links remain. No customer cluster, Azure repository
+  permissions, policies or application health was accessed. Removed migration and
+  preparation tools are not part of the current validation suite.
 
 ## Handover decision
 
 Suitable for source inspection and controlled preprod validation with the open items
-above. Not an unconditional production-readiness sign-off. Prioritize H01-H08 and
+above. Not an unconditional production-readiness sign-off. Prioritize the remaining open H01-H08 and
 agree owners, dependencies, exceptions and acceptance evidence before final handover.
 Prepare the copy from appdev/mofa-uvp-pipelines (which has no nested Git directory),
 not from the older sibling checkout that contains its own local Git history.

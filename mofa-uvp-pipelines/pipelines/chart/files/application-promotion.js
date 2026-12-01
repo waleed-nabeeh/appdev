@@ -21,38 +21,7 @@ function targetConfig(config, environment) {
   check(targets.length === 1, 'Missing or duplicate promotion target: ' + environment);
   return {...config, targets};
 }
-function initializeTargets(source, targets, config, selection) {
-  if (!config.initializeApplications) return targets;
-  const output = JSON.parse(JSON.stringify(targets));
-  const names = selectedServices(selection, config.catalog);
-  for (const target of config.targets) {
-    const definitions = apps(output[target.name]);
-    for (const service of names) {
-      const key = target.applicationPrefix + service;
-      if (definitions[key]) {
-        const app = definitions[key];
-        check(!app.name || app.name === key, 'Application identity mismatch: ' + key);
-        if (!app.overrideValues?.image || typeof app.overrideValues.image.tag !== 'string' || typeof app.overrideValues.image.repository !== 'string' || app.overrideValues.image.digest) {
-          const image = apps(source)[config.sourcePrefix + service]?.overrideValues?.image;
-          check(image, 'Build the missing preprod application first: ' + service);
-          app.overrideValues ||= {}; app.overrideValues.image = {...app.overrideValues.image, repository:image.repository, tag:image.tag};
-          delete app.overrideValues.image.digest;
-        }
-        continue;
-      }
-      const original = apps(source)[config.sourcePrefix + service];
-      check(original?.overrideValues?.image, 'Build the missing preprod application first: ' + service);
-      const mapping = config.environmentMappings?.[target.name];
-      check(mapping, 'Missing environment mapping for new application: ' + key);
-      const app = JSON.parse(JSON.stringify(original));
-      app.name = key; app.autoSync = false;
-      definitions[key] = require('./promotion-prepare-values.js').mapEnvironment(app, mapping);
-    }
-  }
-  return output;
-}
 function makePlan(source, targets, config, selection) {
-  targets = initializeTargets(source, targets, config, selection);
   const selected = selectedServices(selection, config.catalog);
   check(config.targets.length >= 1 && config.targets.length <= 2 && new Set(config.targets.map(t => t.name)).size === config.targets.length &&
     config.targets.every(t => ['prod', 'dr'].includes(t.name)), 'Invalid production/DR promotion targets');
@@ -81,7 +50,7 @@ function promote(plan, source, targets, config, resolved) {
   const selection = plan.entries.map(e => e.service).join(',');
   check(JSON.stringify(makePlan(source, targets, config, selection)) === JSON.stringify(plan), 'Promotion plan no longer matches its source/targets');
   check(Object.keys(resolved).length === plan.entries.length, 'Missing verified images');
-  const output = JSON.parse(JSON.stringify(initializeTargets(source, targets, config, selection)));
+  const output = JSON.parse(JSON.stringify(targets));
   for (const entry of plan.entries) {
     check(typeof resolved[entry.service] === 'string' && /^sha256:[a-f0-9]{64}$/.test(resolved[entry.service]) && resolved[entry.service].length === 71,
       'Invalid verified digest: ' + entry.service);
@@ -136,42 +105,14 @@ if (require.main === module) {
     }
   } else {
     const root = fs.realpathSync('/work/repo');
-    const safePath = (relative, create = false) => {
+    const safePath = relative => {
       check(typeof relative === 'string' && /^[A-Za-z0-9_./-]+$/.test(relative) && !path.isAbsolute(relative) &&
         !relative.split('/').includes('..'), 'Invalid promotion file path');
-      const candidate = path.join(root, relative);
-      let filename;
-      try { filename = fs.realpathSync(candidate); }
-      catch (error) {
-        if (!create || error.code !== 'ENOENT') throw error;
-        let ancestor = path.dirname(candidate);
-        while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
-        check(fs.realpathSync(ancestor) === ancestor && (ancestor === root || ancestor.startsWith(root + path.sep)), 'Target parent uses a symlink');
-        fs.mkdirSync(path.dirname(candidate), {recursive: true, mode: 0o775});
-        const parent = fs.realpathSync(path.dirname(candidate));
-        check(parent === path.dirname(candidate) && (parent === root || parent.startsWith(root + path.sep)), 'Target parent escapes checkout');
-        filename = candidate;
-      }
+      const filename = fs.realpathSync(path.join(root, relative));
       check(filename === path.resolve(root, relative) && filename.startsWith(root + path.sep), 'Promotion path escapes checkout or uses a symlink');
       return filename;
     };
     const read = filename => yaml.load(fs.readFileSync(filename, 'utf8'), {schema: yaml.JSON_SCHEMA, maxDepth: 100});
-    // Only create the chosen target if it is absent; never replace existing environment settings.
-    for (const target of config.targets) {
-      const candidate = safePath(target.file, true);
-      if (!fs.existsSync(candidate)) {
-        const seed = process.env.INITIAL_VALUES || config.initialValues?.[target.name];
-        check(typeof seed === 'string' && seed.trim(), 'Missing target file ' + target.file + '; supply reviewed initial-values YAML');
-        const document = yaml.load(seed, {schema: yaml.JSON_SCHEMA, maxDepth: 100});
-        const definitions = apps(document);
-        for (const service of config.catalog) {
-          const app = definitions[target.applicationPrefix + service.name];
-          check(app && app.autoSync === false && app.destination?.namespace, 'Initial values need every enabled application, destination namespace and autoSync: false');
-        }
-        fs.writeFileSync(candidate, yaml.dump(document, {schema: yaml.JSON_SCHEMA, noRefs: true, lineWidth: -1}), {flag: 'wx', mode: 0o664});
-        console.log('Initialized missing target file: ' + target.file);
-      }
-    }
     const targetPaths = Object.fromEntries(config.targets.map(t => [t.name, safePath(t.file)]));
     check(new Set([config.sourceFile, ...config.targets.map(t => t.file)]).size === config.targets.length + 1, 'Source and target files must be distinct');
     if (!config.sourceRevision || config.sourceRevision === config.targets[0].revision) safePath(config.sourceFile);

@@ -7,49 +7,10 @@ metadata:
 binaryData:
   js-yaml.js: {{ .Files.Get "files/vendor/js-yaml.js" | b64enc | quote }}
 data:
-  application-defaults.yaml: |
-{{ .Files.Get "files/application-defaults.yaml" | indent 4 }}
   backend-dispatch.js: |
 {{ .Files.Get "files/backend-dispatch.js" | indent 4 }}
   backend-gitops-update.js: |
 {{ .Files.Get "files/backend-gitops-update.js" | indent 4 }}
-{{- end }}
-{{- if and .Values.backendBuild.enabled .Values.backendBuild.dispatch.enabled .Values.backendBuild.dispatch.gitops.enabled }}
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: backend-gitops-base
-  namespace: {{ .Release.Namespace }}
-spec:
-  workspaces:
-    - name: git-credentials
-  results:
-    - name: commit
-  volumes:
-    - name: work
-      emptyDir: {}
-  steps:
-    - name: resolve
-      image: {{ .Values.images.git | quote }}
-      volumeMounts:
-        - {name: work, mountPath: /work}
-      env:
-        - {name: HOME, value: /work/home}
-        - {name: GITOPS_URL, value: {{ .Values.backendBuild.dispatch.gitops.repository | quote }}}
-        - {name: GITOPS_BRANCH, value: {{ .Values.backendBuild.dispatch.gitops.revision | quote }}}
-      script: |
-        #!/bin/sh
-        set -eu
-        mkdir -p "$HOME"
-        cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/
-        chmod -R go-rwx "$HOME"
-        git config --global credential.helper store
-        git check-ref-format "refs/heads/$GITOPS_BRANCH"
-        base=$(git ls-remote --exit-code "$GITOPS_URL" "refs/heads/$GITOPS_BRANCH" | cut -f1)
-        [ "${#base}" -eq 40 ]
-        printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$'
-        printf '%s' "$base" > "$(results.commit.path)"
 {{- end }}
 {{- define "application.gitopsUpdater" }}
 {{- $root := .root }}

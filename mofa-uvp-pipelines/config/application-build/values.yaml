@@ -46,7 +46,6 @@ versioning:
     enabled: true
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
     revision: pre-production
-    allowUninitializedServices: [acl-service, gateway-service, administration-service, audit-logging-service, core-service, identity-service, language-service, document-service, event-service, notification-service, request-service, stakeholder-service, applicant-service, visitvisa-service, realtime-service, payment-service, authserver-service, admin-portal, applicant-portal, operational-portal]
     applicationPrefix: "pre-"
     files: {backend: pre-production/apps/backend.yaml, frontend: pre-production/apps/frontend.yaml}
 pvcCleanup:
@@ -56,28 +55,6 @@ pvcCleanup:
   dryRun: false
 applicationPromotion:
   enabled: true
-  # File preparation completed; normal promotions no longer rewrite environment settings.
-  prepareEnvironmentFiles: false
-  # Preparation completed; normal promotion only verifies and promotes existing images.
-  prepareApplicationValues: false
-  # ASSUMED from preprod conventions; verify cluster aliases, DNS and Secret data before sync.
-  environmentMappings:
-    prod:
-      environment: prod
-      runtimeEnvironment: Production
-      project: production-core-apps
-      clusterName: prod
-      namespaces: {pre-backend: prod-backend, pre-frontend: prod-frontend}
-      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
-      routeDomain: apps.int.prod-visa-ocp.mofa.gov.sa
-    dr:
-      environment: dr
-      runtimeEnvironment: Production
-      project: dr-core-apps
-      clusterName: dr
-      namespaces: {pre-backend: dr-backend, pre-frontend: dr-frontend}
-      sourceRouteDomain: apps.int.pre-visa-ocp.mofa.gov.sa
-      routeDomain: apps.int.dr-visa-ocp.mofa.gov.sa
   # Promotion reads pre-production and writes only the selected production/DR branch.
   gitops:
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
@@ -89,19 +66,10 @@ applicationPromotion:
     sourceFile: pre-production/apps/backend.yaml
     prodFile: production/apps/backend.yaml
     drFile: dr/apps/backend.yaml
-    # Used only to create a missing file. Supply reviewed YAML here, via --set-file,
-    # via --set-file for a reviewed one-time migration. Existing files are preserved.
-    initialValues:
-      prod: ""
-      dr: ""
   frontend:
     sourceFile: pre-production/apps/frontend.yaml
     prodFile: production/apps/frontend.yaml
     drFile: dr/apps/frontend.yaml
-    initialValues:
-      prod: ""
-      dr: ""
-  # First-task preparation migrates pre-* keys to the environment prefix.
   targets:
     - {name: prod, applicationPrefix: "prod-"}
     - {name: dr, applicationPrefix: "dr-"}
@@ -168,10 +136,6 @@ applicationPromotion:
           - dr-admin-portal
           - dr-applicant-portal
           - dr-operational-portal
-legacyPipelines:
-  enabled: false
-frontendPr:
-  enabled: false
 backendBuild:
   enabled: true
   # Temporary integration setting; restore true when backend tests are ready.
@@ -211,7 +175,6 @@ backendBuild:
       enabled: true
       repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
       revision: pre-production
-      initializeApplications: true
       valuesFile: pre-production/apps/backend.yaml
       applicationNamePrefix: "pre-"
       applicationNameSuffix: ""
@@ -245,7 +208,6 @@ frontendRelease:
       enabled: true
       repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
       revision: pre-production
-      initializeApplications: true
       valuesFile: pre-production/apps/frontend.yaml
       applicationNamePrefix: "pre-"
       applicationNameSuffix: ""
@@ -263,7 +225,6 @@ foundationCi:
   enabled: true
 
 remoteBuild:
-  smokeTestsEnabled: false
   enabled: true
   # Shared VM build slots across backend/frontend runs.
   maxParallel: 14

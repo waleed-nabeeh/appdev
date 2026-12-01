@@ -7,7 +7,7 @@ function reject(fn) { let failed = false; try { fn(); } catch (_) { failed = tru
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 const registry = 'quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops';
 for (const scope of ['backend', 'frontend']) {
-  const source = yaml.load(fs.readFileSync('config/backend-gitops/' + scope + '-preproduction.yaml', 'utf8'), {schema: yaml.JSON_SCHEMA});
+  const source = yaml.load(fs.readFileSync('tests/fixtures/application-values/' + scope + '-preproduction.yaml', 'utf8'), {schema: yaml.JSON_SCHEMA});
   const catalog = JSON.parse(fs.readFileSync('pipelines/chart/files/' + scope + '-services.json', 'utf8'))
     .filter(s => !['payment-service', 'gateway-service', 'authserver-service'].includes(s.name));
   const config = {catalog, imageRepository: registry, sourcePrefix: 'pre-', targets: [
@@ -135,16 +135,10 @@ for (const scope of ['backend', 'frontend']) {
   };
   // Initialize only the requested environment, only when absent.
   const bootstrap = initial();
-  const prodPath = '/work/repo/' + config.targets[0].file;
-  const drPath = '/work/repo/' + config.targets[1].file;
+  const prodPath = '/work/repo/' + config.targets[0].file, drPath = '/work/repo/' + config.targets[1].file;
   delete bootstrap[prodPath];
-  delete bootstrap[drPath];
-  execute(bootstrap, {ACTION: 'plan', TARGET_ENVIRONMENT: 'prod', SERVICES: name, INITIAL_VALUES: yaml.dump(targets.prod), EMIT_PLAN_RESULTS: 'true'});
-  check(bootstrap[prodPath] && !bootstrap[drPath], 'Production bootstrap must not create or read DR');
-  check(bootstrap['/work/targets.txt'] === config.targets[0].file + '\n', 'Only PROD may be staged');
-  const seeded = bootstrap[prodPath];
-  execute(bootstrap, {ACTION: 'plan', TARGET_ENVIRONMENT: 'prod', SERVICES: name, INITIAL_VALUES: 'invalid'});
-  check(bootstrap[prodPath] === seeded, 'Existing target configuration must never be reseeded');
+  reject(() => execute(bootstrap, {ACTION:'plan',TARGET_ENVIRONMENT:'prod',SERVICES:name,INITIAL_VALUES:yaml.dump(targets.prod)}));
+  check(!bootstrap[prodPath], 'A missing target must never be created, even with old initialization input');
   const absent = initial(); delete absent[prodPath];
   reject(() => execute(absent, {ACTION:'plan', TARGET_ENVIRONMENT:'prod', SERVICES:name}));
   const drOnly = initial(); delete drOnly[prodPath];
