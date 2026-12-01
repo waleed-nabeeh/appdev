@@ -108,6 +108,10 @@ application rollback is a separate reviewed GitOps change.
 
 ## Review notes and remaining work
 
+See the [handover review](docs/HANDOVER-REVIEW.md) for prioritized findings, evidence,
+acceptance checks and live-validation limits. Portability is verified; production
+acceptance remains subject to those open items.
+
 This export preserves the existing configuration rather than silently changing
 runtime behavior. Review these retained settings before production handover:
 
