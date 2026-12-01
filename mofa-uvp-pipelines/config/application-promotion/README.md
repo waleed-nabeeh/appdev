@@ -15,7 +15,7 @@ Preprod keys are pre-*, PROD prod-* and DR dr-*. Missing entries, mismatched ima
 repositories, existing digest overrides or custom conflicting Application identities
 fail clearly. The pipelines do not copy a preprod Application to create a PROD
 Application, infer destinations, rewrite Secrets/Routes, remove digest pins or create
-new target files. All temporary preparation and initialization code has been removed.
+new target files. Application configuration is maintained directly in Git.
 Version-record creation during builds remains intentional and is separate from
 application configuration initialization.
 

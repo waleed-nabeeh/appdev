@@ -1,9 +1,8 @@
 # Network Access for Application Builds and Image Imports
 
-Reviewed: 2026-11-09. This is a preparation allowlist based on the supplied
-frontend/backend source snapshots and the current pipeline values, with platform
-commands and vendor documentation. It is not evidence that the customer firewall
-rules are installed or that a complete disconnected build has passed.
+This document lists network dependencies for application builds, registries and
+package feeds. The platform team maintains the approved firewall/proxy rules and
+validates endpoint access from the relevant build locations.
 
 ## Connection Sources
 

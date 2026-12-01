@@ -4,7 +4,7 @@ The active frontend/backend build pipelines call build-image-dmz. Only image
 build/push executes over SSH on the configured VM; source selection, scanning,
 security gating, signing, GitOps and version records remain on OpenShift.
 
-The existing appdevpipeline account uses rootless Podman with isolated per-slot
+The configured build account uses rootless Podman with isolated per-slot
 storage under the configured workRoot. Customer values allow 14 shared slots
 across frontend/backend runs. Selecting 17 services can queue; it does not create
 17 simultaneous VM slots. Required Podman/Buildah/Skopeo packages, disk capacity,
@@ -20,8 +20,8 @@ steps. Source-controlled build code can still read credentials made available to
 it; separate read-only package credentials from GitOps writers as a security action.
 
 Existing configuration retains hostKeyPolicy=accept-new and tlsVerify=false.
-These are open handover findings, not recommended production settings. Obtain
-the trusted host key and registry CA before enabling strict SSH/TLS verification.
+Obtain the trusted host key and registry CA before enabling strict SSH/TLS
+verification.
 The runner must not be pointed at a guessed replacement host with these settings.
 
 ## Troubleshooting

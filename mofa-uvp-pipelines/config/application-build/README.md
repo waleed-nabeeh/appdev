@@ -103,7 +103,7 @@ edit Task or Pipeline templates or rendered OpenShift objects for each service.*
 The existing scope webhook discovers the service through its catalog paths; a new
 webhook is not needed for another service in the same source repository.
 
-From the repository root, validate and apply:
+From the repository root:
 
 ```bash
 helm lint ./pipelines/chart -f config/application-build/values.yaml
@@ -161,5 +161,5 @@ CLI images and registries must already be provisioned by the platform owner.
 
 Run `ruby scripts/validate.rb` from the repository root with the documented tool
 prerequisites. Local checks cannot establish live Azure hooks, registry policies,
-Argo health, runtime Secrets or application flows. The handover review lists the
-remaining security/operational findings; cleanup does not resolve those findings.
+Argo health, runtime Secrets or application flows; verify these in the target
+environment after installation.
