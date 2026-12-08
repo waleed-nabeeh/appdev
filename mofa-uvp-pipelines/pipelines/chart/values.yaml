@@ -180,7 +180,7 @@ threeScaleCi:
   # Install dependencies in the image, never through sudo/download scripts inside a Task.
   toolsImage: ""
   sourceRepository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/unifiedVisa3scaleSource
-  sourceRevision: main
+  sourceRevision: dev
   gitopsRepository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/3scale-gitops
   registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
   workspaceSize: 3Gi

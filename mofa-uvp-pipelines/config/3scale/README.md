@@ -8,7 +8,7 @@ only for an approved source commit; do not expose this publishing pipeline to un
 
 | Purpose | Repository | Branch / directory |
 | --- | --- | --- |
-| Source, chart, runbook checks | unifiedVisa3scaleSource | main (configurable source revision and optional exact commit) |
+| Source, chart, runbook checks | unifiedVisa3scaleSource | dev (configurable source revision and optional exact commit) |
 | Dev generated configuration | 3scale-gitops | dev / envs/dev |
 | Test generated configuration | 3scale-gitops | test / envs/test |
 | Preprod generated configuration | 3scale-gitops | preprod / envs/preprod |
@@ -45,6 +45,9 @@ script: it always clones `main` and publishes a shared chart directory, whereas 
 flow requires environment branches and versioned OCI publication. Generated values
 are not bundled into the chart. Values-only changes reuse an identical chart version.
 No Vault initialization, namespace/tenant bootstrap or direct CR deployment is run.
+Git trusts only this run's source/GitOps checkout paths across Task UIDs, not every
+directory. Failed Git operations report the subcommand and a credential-safe error
+category instead of raw output that might contain a PAT.
 The chart itself can create Tenant CRs: review adoption of existing 3scale tenants
 before the first sync. `Synced/Healthy` is not a substitute for functional API testing.
 

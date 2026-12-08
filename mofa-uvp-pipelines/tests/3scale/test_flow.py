@@ -183,6 +183,22 @@ class FlowTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.relative(self.work, path)
 
+    def test_cross_task_ownership_trust_is_limited_to_checkout_paths(self):
+        self.prepare("validate")
+        with patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
+            self.assertEqual(len(self.flow.git("rev-parse", "HEAD", cwd=self.source)), 40)
+            self.assertEqual(len(self.flow.git("rev-parse", "HEAD")), 40)
+            with self.assertRaisesRegex(ValueError, "ownership"):
+                self.flow.git("rev-parse", "HEAD", cwd=self.remote)
+
+    def test_git_diagnostics_name_operation_without_exposing_credentials(self):
+        result = subprocess.CompletedProcess([], 128, "", "fatal: Authentication failed for https://user:private-token@git.example.invalid/repo")
+        with patch.object(ci.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, "git clone failed.*authentication failed") as error:
+                self.real_run(["git", "-c", "credential.helper=", "clone", "https://git.example.invalid/repo"], capture=True)
+        self.assertNotIn("private-token", str(error.exception))
+        self.assertNotIn("https://", str(error.exception))
+
     def test_sync_off_never_calls_oc(self):
         self.flow.sync(False)
         self.assertFalse(any(c[0] == "oc" for c in self.calls))

@@ -13,7 +13,7 @@ spec:
   params:
     - {name: environment, value: preprod}
     - {name: mode, value: validate}
-    - {name: source-revision, value: main}
+    - {name: source-revision, value: dev}
     - {name: source-commit, value: ""}
     - {name: first-deployment, value: "false"}
     - {name: sync-argocd, value: "false"}

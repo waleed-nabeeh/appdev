@@ -23,8 +23,29 @@ def run(args, *, cwd=None, capture=False, include_stderr=False):
     result = subprocess.run([str(a) for a in args], cwd=cwd, text=True,
                             stdout=subprocess.PIPE if capture else None,
                             stderr=subprocess.PIPE if capture else None)
-    # Captured Git/registry errors may contain credentials; do not echo their bodies.
-    require(result.returncode == 0, f"{args[0]} {args[1]} failed (exit {result.returncode})")
+    # Classify errors without echoing raw Git/registry output, URLs or credentials.
+    if result.returncode:
+        operation = str(args[1])
+        if args[0] == "git":
+            index = 1
+            while index < len(args) and args[index] == "-c":
+                index += 2
+            operation = str(args[index]) if index < len(args) else "command"
+        error = ((result.stderr or "") + (result.stdout or "")).lower()
+        reasons = [
+            (("dubious ownership", "unsafe repository"), "checkout ownership is not trusted by Git"),
+            (("ssl certificate", "certificate verify", "unable to get local issuer"), "TLS certificate trust failed"),
+            (("authentication failed", "401", "could not read username", "terminal prompts disabled"), "Git/registry authentication failed"),
+            (("403", "access denied"), "access was denied; check repository/registry permissions"),
+            (("remote branch", "couldn't find remote ref"), "requested remote branch/ref was not found"),
+            (("could not resolve", "name or service not known"), "DNS resolution failed"),
+            (("failed to connect", "connection refused", "connection timed out"), "network connection failed"),
+            (("permission denied", "operation not permitted"), "filesystem or account permission denied"),
+            (("not a git repository",), "expected Git checkout is missing or unreadable"),
+        ]
+        detail = next((message for patterns, message in reasons if any(p in error for p in patterns)),
+                      "unclassified error; inspect repository access and workspace permissions")
+        raise ValueError(f"{args[0]} {operation} failed (exit {result.returncode}): {detail}")
     return (result.stdout + (result.stderr if include_stderr else "")).strip() if capture else ""
 
 
@@ -68,7 +89,9 @@ class Flow:
 
     def git(self, *args, cwd=None):
         credential = os.environ.get("GIT_CREDENTIALS_FILE", "")
-        opts = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"]
+        opts = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null",
+                "-c", "safe.directory=", "-c", f"safe.directory={self.source}",
+                "-c", f"safe.directory={self.gitops}"]
         if credential:
             require(Path(credential).is_file(), "Git credential file is missing")
             opts += ["-c", f"credential.helper=store --file={credential}"]
@@ -88,6 +111,7 @@ class Flow:
                 "OCI registry must contain a host/namespace without credentials, query or tag")
         self.git("check-ref-format", "--branch", c["branch"], cwd=self.source)
         require(not self.gitops.exists(), "Use a fresh workspace for each run")
+        print(f"Reading GitOps baseline from branch {c['branch']}", flush=True)
         self.git("clone", "--depth", "1", "--branch", c["branch"], "--",
                  c["gitopsRepository"], self.gitops, cwd=self.work)
         self.state = {"mode": mode, "baselineCommit": self.git("rev-parse", "HEAD"),

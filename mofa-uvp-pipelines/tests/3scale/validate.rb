@@ -24,6 +24,7 @@ check(tasks.keys == %w[clone-source validate-source publish-chart update-gitops 
 tasks.keys.each_cons(2) { |a, b| check(tasks[b]['runAfter'] == [a], 'Broken stage dependency') }
 defaults = spec['params'].to_h { |p| [p['name'], p['default']] }
 check(defaults['mode'] == 'validate' && defaults['sync-argocd'] == 'false', 'Unsafe run defaults')
+check(defaults['source-revision'] == 'dev', 'Wrong source branch')
 definitions = tasks.transform_values { |task| task['taskSpec'] || index.fetch(['Task', task['taskRef']['name']])['spec'] }
 tasks.each do |name, task|
   definition = definitions[name]
@@ -61,4 +62,5 @@ end
 run = YAML.safe_load(File.read('config/3scale/pipelinerun.yaml'))
 check(run.dig('spec', 'pipelineRef', 'name') == 'application-3scale-ci', 'Wrong example pipeline')
 check(run.dig('spec', 'params').find { |p| p['name'] == 'mode' }['value'] == 'validate', 'Example writes by default')
+check(run.dig('spec', 'params').find { |p| p['name'] == 'source-revision' }['value'] == 'dev', 'Wrong example source branch')
 puts '3scale Helm graph, existing-resource parity, parameters, workspaces, results, RBAC and shell checks passed.'
