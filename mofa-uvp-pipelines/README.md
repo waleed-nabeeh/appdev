@@ -10,6 +10,7 @@ Pipelines, integrated with Azure DevOps, OpenShift GitOps, Quay, RHACS and RHTAS
 | pipelines/chart | Helm chart, Tekton resources and runtime scripts |
 | config/application-build | MOFA values, build examples, NuGet configuration and operating guides |
 | config/application-promotion | Promotion examples and Argo root Application configuration |
+| config/3scale | Opt-in R2 3scale validation/publication trial and prerequisites |
 | tests | Automated checks and application-value test fixtures |
 | scripts | Repository validation commands |
 
@@ -29,6 +30,7 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-frontend-promotion | Promote existing frontend images to PROD or DR |
 | application-keycloak-build | Build, scan and sign the custom Keycloak image |
 | application-foundation-ci | Validate, package and publish a selected Foundation Helm chart |
+| application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
 
 The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
 result identifies the child fanout run; follow that run for the actual build result.

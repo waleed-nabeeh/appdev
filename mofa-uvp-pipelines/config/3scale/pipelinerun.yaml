@@ -1,0 +1,33 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: threescale-ci-
+  namespace: devops
+spec:
+  pipelineRef:
+    name: application-3scale-ci
+  taskRunTemplate:
+    serviceAccountName: pipeline
+  timeouts:
+    pipeline: 1h0m0s
+  params:
+    - {name: environment, value: preprod}
+    - {name: mode, value: validate}
+    - {name: source-revision, value: main}
+    - {name: source-commit, value: ""}
+    - {name: first-deployment, value: "false"}
+    - {name: sync-argocd, value: "false"}
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 3Gi
+    - name: git-credentials
+      secret:
+        secretName: git-credentials
+    - name: registry-auth
+      secret:
+        secretName: registry-auth

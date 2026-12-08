@@ -11,6 +11,8 @@ checks = [
   %w[ruby tests/promotion/validate.rb],
   %w[ruby tests/keycloak-build/validate.rb],
   %w[ruby tests/foundation-ci/validate.rb],
+  %w[ruby tests/3scale/validate.rb],
+  [ENV.fetch('PYTHON', 'python3'), 'tests/3scale/test_flow.py'],
 ]
 checks.each { |cmd| abort("Failed: #{cmd.join(' ')}") unless system(*cmd) }
 js = %w[tests/application-build/fanout.test.cjs tests/application-build/pr-selection.test.cjs tests/application-build/versioning.test.cjs tests/application-build/pvc-cleanup.test.cjs tests/promotion/promotion.test.cjs tests/promotion/argocd.test.cjs tests/promotion/no-initialization.test.cjs]

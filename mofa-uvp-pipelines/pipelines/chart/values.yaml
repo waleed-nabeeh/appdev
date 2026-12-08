@@ -174,6 +174,44 @@ keycloakBuild:
   workspaceSize: 3Gi
 
 # Manual single-chart validation, packaging and OCI publication; no deployment.
+threeScaleCi:
+  enabled: false
+  # Prebuilt image with Bash, Git, Python >=3.9 + PyYAML, Helm 3, Kustomize 5 and oc.
+  # Install dependencies in the image, never through sudo/download scripts inside a Task.
+  toolsImage: ""
+  sourceRepository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/unifiedVisa3scaleSource
+  sourceRevision: main
+  gitopsRepository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/3scale-gitops
+  registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
+  workspaceSize: 3Gi
+  healthTimeoutSeconds: 900
+  argocdRbac:
+    enabled: false
+    namespace: visa-argocd
+  environments:
+    dev:
+      branch: dev
+      valuesDirectory: envs/dev
+      releaseName: mofa-3scale-dev
+      applicationName: mofa-3scale-dev
+      argocdNamespace: visa-argocd
+      # Existing Git-managed Application YAML in this GitOps branch (one document).
+      applicationFile: ""
+    test:
+      branch: test
+      valuesDirectory: envs/test
+      releaseName: mofa-3scale-test
+      applicationName: mofa-3scale-test
+      argocdNamespace: visa-argocd
+      applicationFile: ""
+    preprod:
+      branch: preprod
+      valuesDirectory: envs/preprod
+      releaseName: mofa-3scale-preprod
+      applicationName: mofa-3scale-preprod
+      argocdNamespace: visa-argocd
+      applicationFile: ""
+
 foundationCi:
   enabled: false
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts

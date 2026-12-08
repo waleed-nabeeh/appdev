@@ -1,0 +1,187 @@
+{{- if .Values.threeScaleCi.enabled }}
+{{- $image := required "threeScaleCi.toolsImage is required: prebuilt Bash/Git/Python3/PyYAML/Helm/Kustomize/oc image" .Values.threeScaleCi.toolsImage }}
+{{- if .Values.threeScaleCi.argocdRbac.enabled }}
+{{- range .Values.threeScaleCi.environments }}
+{{- if ne .argocdNamespace $.Values.threeScaleCi.argocdRbac.namespace }}
+{{- fail "threeScaleCi.argocdRbac.namespace must match every configured Argo Application namespace" }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: threescale-ci-config
+data:
+  threescale-ci.py: |
+{{ .Files.Get "files/threescale-ci.py" | indent 4 }}
+  config.yaml: |
+{{ omit .Values.threeScaleCi "toolsImage" "enabled" "workspaceSize" "argocdRbac" | toYaml | indent 4 }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-3scale-ci
+spec:
+  description: Manual 3scale source validation, versioned OCI chart publication and branch-scoped GitOps update. Release orchestration is separate.
+  params:
+    - name: environment
+      type: string
+      default: preprod
+      description: Configured environment (dev, test or preprod); determines GitOps branch and values directory.
+    - name: mode
+      type: string
+      default: validate
+      description: validate performs no remote writes; publish also publishes/reuses the chart and updates GitOps.
+    - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
+    - {name: source-commit, type: string, default: ""}
+    - name: first-deployment
+      type: string
+      default: "false"
+      description: Explicitly allow a missing environment baseline; existing incomplete baselines still fail.
+    - {name: sync-argocd, type: string, default: "false"}
+  workspaces:
+    - name: source
+    - name: git-credentials
+    - name: registry-auth
+  results:
+    - {name: source-commit, value: $(tasks.update-gitops.results.source-commit)}
+    - {name: chart-version, value: $(tasks.update-gitops.results.chart-version)}
+    - {name: chart-digest, value: $(tasks.update-gitops.results.chart-digest)}
+    - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
+  tasks:
+    - name: clone-source
+      taskRef: {name: clone}
+      params:
+        - {name: url, value: {{ .Values.threeScaleCi.sourceRepository | quote }}}
+        - {name: revision, value: $(params.source-revision)}
+        - {name: commit, value: $(params.source-commit)}
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: git-credentials, workspace: git-credentials}
+{{- range $stage := list "validate-source" "publish-chart" "update-gitops" "argocd-sync" }}
+    - name: {{ $stage }}
+      runAfter: [{{ if eq $stage "validate-source" }}clone-source{{ else if eq $stage "publish-chart" }}validate-source{{ else if eq $stage "update-gitops" }}publish-chart{{ else }}update-gitops{{ end }}]
+      params:
+        - {name: environment, value: $(params.environment)}
+        - {name: mode, value: $(params.mode)}
+        - {name: first-deployment, value: $(params.first-deployment)}
+        - {name: sync-argocd, value: $(params.sync-argocd)}
+      taskSpec:
+        params:
+          - {name: environment, type: string}
+          - {name: mode, type: string}
+          - {name: first-deployment, type: string}
+          - {name: sync-argocd, type: string}
+        workspaces:
+          - name: source
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+          - name: git-credentials
+{{- end }}
+{{- if or (eq $stage "validate-source") (eq $stage "publish-chart") }}
+          - name: registry-auth
+{{- end }}
+{{- if eq $stage "update-gitops" }}
+        results:
+          - name: source-commit
+          - name: chart-version
+          - name: chart-digest
+          - name: gitops-commit
+{{- end }}
+        volumes:
+          - name: configuration
+            configMap: {name: threescale-ci-config}
+        steps:
+          - name: {{ $stage }}
+            image: {{ $image | quote }}
+            env:
+              - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
+              - {name: RUN_MODE, value: $(params.mode)}
+              - {name: FIRST_DEPLOYMENT, value: $(params.first-deployment)}
+              - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: HOME, value: /tmp/home}
+              - {name: HELM_CACHE_HOME, value: /tmp/helm/cache}
+              - {name: HELM_CONFIG_HOME, value: /tmp/helm/config}
+              - {name: HELM_DATA_HOME, value: /tmp/helm/data}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+              - {name: GIT_CREDENTIALS_FILE, value: $(workspaces.git-credentials.path)/.git-credentials}
+{{- end }}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              case "$FIRST_DEPLOYMENT:$SYNC_ARGOCD" in
+                true:true|true:false|false:true|false:false) ;;
+                *) echo 'Boolean parameters must be true or false' >&2; exit 1 ;;
+              esac
+              if [ "$RUN_MODE" = validate ] && [ "$SYNC_ARGOCD" = true ]; then
+                echo 'sync-argocd requires publish mode' >&2; exit 1
+              fi
+{{- if or (eq $stage "validate-source") (eq $stage "publish-chart") }}
+              auth="$(workspaces.registry-auth.path)/config.json"
+              [ -s "$auth" ] || auth="$(workspaces.registry-auth.path)/.dockerconfigjson"
+              test -s "$auth"
+              export HELM_REGISTRY_CONFIG="$auth"
+{{- end }}
+{{- if eq $stage "validate-source" }}
+              for tool in bash git python3 helm kustomize cmp; do command -v "$tool" >/dev/null; done
+              python3 -c 'import yaml'
+              helm version --short
+              kustomize version
+{{- end }}
+              python3 /configuration/threescale-ci.py {{ if eq $stage "validate-source" }}prepare{{ else if eq $stage "publish-chart" }}publish{{ else if eq $stage "update-gitops" }}update{{ else }}sync{{ end }} \
+                --config /configuration/config.yaml --workspace "$(workspaces.source.path)"
+{{- if eq $stage "update-gitops" }}
+              python3 - "$(workspaces.source.path)/threescale-state.json" \
+                "$(results.source-commit.path)" "$(results.chart-version.path)" \
+                "$(results.chart-digest.path)" "$(results.gitops-commit.path)" <<'PY'
+              import json, pathlib, sys
+              state = json.loads(pathlib.Path(sys.argv[1]).read_text())
+              for key, output in zip(('sourceCommit', 'chartVersion', 'chartDigest', 'gitopsCommit'), sys.argv[2:]):
+                  pathlib.Path(output).write_text(state.get(key, ''))
+              PY
+{{- end }}
+      workspaces:
+        - {name: source, workspace: source}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+        - {name: git-credentials, workspace: git-credentials}
+{{- end }}
+{{- if or (eq $stage "validate-source") (eq $stage "publish-chart") }}
+        - {name: registry-auth, workspace: registry-auth}
+{{- end }}
+{{- end }}
+{{- if .Values.threeScaleCi.argocdRbac.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mofa-3scale-pipeline-sync
+  namespace: {{ .Values.threeScaleCi.argocdRbac.namespace }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames:
+{{- range .Values.threeScaleCi.environments }}
+      - {{ .applicationName | quote }}
+{{- end }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mofa-3scale-pipeline-sync
+  namespace: {{ .Values.threeScaleCi.argocdRbac.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mofa-3scale-pipeline-sync
+{{- end }}
+{{- end }}

@@ -1,0 +1,125 @@
+# 3scale Foundation pipeline
+
+`application-3scale-ci` is a manual standalone trial. Release-manifest orchestration,
+approval enforcement and Black Duck integration are separate changes. Run publication
+only for an approved source commit; do not expose this publishing pipeline to untrusted PRs.
+
+## Repositories and branches
+
+| Purpose | Repository | Branch / directory |
+| --- | --- | --- |
+| Source, chart, runbook checks | unifiedVisa3scaleSource | main (configurable source revision and optional exact commit) |
+| Dev generated configuration | 3scale-gitops | dev / envs/dev |
+| Test generated configuration | 3scale-gitops | test / envs/test |
+| Preprod generated configuration | 3scale-gitops | preprod / envs/preprod |
+
+The supplied dev and preprod checkouts confirm `envs/dev` and `envs/preprod`.
+The downloaded preprod export has an outer `3scale-gitops/` folder; the repository
+paths remain `charts/threescale-crs` and `envs/preprod`, without that export folder.
+The test path remains a configurable default checked at runtime. Branches must already exist; `main`/`master` are never
+used as publication fallbacks. PROD/DR are deliberately absent from this trial.
+
+## Flow
+
+1. Clone source at the requested revision/commit using the existing clone Task.
+2. Clone the selected GitOps branch. Render its current baseline, using either the
+   legacy Git chart or the previously recorded OCI chart and verified digest.
+3. Run `python3 values/tests/run_tests.py` and `bash charts/threescale-crs/tests/run.sh`.
+4. Run `python3 values/tools/build.py <env> --baseline <baseline> --out <workspace>`.
+   Keep the runbook's layout, secret, placeholder, schema, environment-leak,
+   deletion and rename gates. No bypass flags are supplied.
+5. In publish mode, package the source chart's approved `Chart.yaml` version and push
+   it to Quay. An existing version must contain identical chart files to be reused.
+   Configure registry tag immutability to prevent competing publishers overwriting a version.
+6. Commit only `values.yaml`, `openapi.yaml`, `vault-inventory.yaml`, `release.yaml`
+   under the selected values directory, and the configured existing Application file.
+   The Application uses the OCI chart plus `$values` from the same GitOps branch.
+   Project, destination, sync policy and other Application settings are preserved.
+7. Optionally request Argo sync and wait for the exact chart/Git revisions to be
+   Synced/Healthy. The existing Application must first be reconciled from its Git
+   definition by its managing root/process. The pipeline only patches its sync
+   operation; it does not patch its spec or create Applications.
+
+The pipeline reuses the logic of `bootstrap/publish.sh`, but does not execute that
+script: it always clones `main` and publishes a shared chart directory, whereas this
+flow requires environment branches and versioned OCI publication. Generated values
+are not bundled into the chart. Values-only changes reuse an identical chart version.
+No Vault initialization, namespace/tenant bootstrap or direct CR deployment is run.
+The chart itself can create Tenant CRs: review adoption of existing 3scale tenants
+before the first sync. `Synced/Healthy` is not a substitute for functional API testing.
+
+## Tools and prerequisites
+
+- Existing OpenShift Pipelines installation and `pipeline` service account.
+- Existing Vault/ESO-managed `git-credentials` and `registry-auth` Secrets.
+  Git needs source read and selected GitOps branch write access. Quay needs chart pull/push.
+- A prebuilt image containing Bash, Git, Python >=3.9 with PyYAML, Helm 3,
+  Kustomize 5 and `oc` matching the supported cluster client version. The runbook
+  tested Helm 3.18.6 and Kustomize 5.8.3. Build and maintain this image in the separate
+  `3scale-pipeline-tools` project; image build files are not part of this chart package.
+  Supply an approved CLI/base image and mirror dependencies for restricted networks.
+  No package installation, sudo or public downloads occur inside Tasks.
+- `config/3scale/values.yaml` references the separately published internal tools
+  image `3scale-pipeline-tools:1.0.0`; prefer pinning its registry digest once recorded.
+  The base chart leaves the image empty: the existing Helm image alone cannot execute the Python checks.
+- Replace source `CHANGE-ME` and unconfirmed endpoints; fix test hosts still targeting dev.
+- The real Operator must watch the destination namespace; confirm its CRDs match
+  the source chart's 3scale 2.16 schemas. Existing Vault entries/store, health checks,
+  Keycloak clients/audience and Argo repository access must be ready.
+- Argo must support OCI Helm charts and Git-hosted external values. Verify the
+  installed OpenShift GitOps version before enabling the OCI Application transition.
+- Configure `applicationFile` per environment: an existing single-document Argo
+  Application YAML inside that GitOps branch. No guessed path or Application seed
+  is generated. It must track the selected branch. Disable automatic sync for the
+  trial so publication cannot unexpectedly deploy.
+- The parent/root or agreed GitOps process must actually load that Application file.
+  Merely committing an Application to Git does not apply its spec to the cluster.
+  Set its real name/Argo namespace in values; defaults are configurable mappings.
+
+## Install and validate
+
+Set the tools image in `config/3scale/values.yaml`. For publishing, also set the
+existing Application file paths and correct names/namespaces. Validation-only mode
+can run without an Application file. Keep the same Helm release/namespace:
+
+```bash
+helm lint ./pipelines/chart -f config/application-build/values.yaml -f config/3scale/values.yaml
+helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+  -f config/application-build/values.yaml -f config/3scale/values.yaml
+oc -n devops create -f config/3scale/pipelinerun.yaml
+```
+
+The example validates **preprod** and performs no Git/Quay/Argo writes. Follow the
+`validate-source` logs; `publish-chart`, `update-gitops` and `argocd-sync` report no
+writes in this mode. The generated output remains in the run workspace PVC.
+Set `first-deployment: "true"` only after reviewing a genuinely absent environment;
+it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
+
+After validation, use a new PipelineRun with `mode: publish`, `sync-argocd: "false"`
+and the exact approved source commit. Inspect the Git diff and OCI reference/digest.
+Reconcile the existing Application definition from Git, then sync manually or use
+a new publish run with `sync-argocd: "true"`. Automatic sync must remain disabled
+for this trial. A no-change rerun reuses the chart and Git commit.
+
+For pipeline-driven sync, set `threeScaleCi.argocdRbac.enabled: true` and its actual
+namespace (must match the configured Applications). Helm installs only get/patch
+permissions on the named 3scale Applications; Kubernetes RBAC cannot limit patch to
+the operation field. Use an authorized Helm installer for the cross-namespace Role.
+
+If publication races with another Git update, the run fails without force pushing;
+rerun all baseline gates. A chart may remain in Quay if the later Git update fails.
+Never delete/reuse a published version to hide a configuration mismatch.
+
+## Validation and rollback
+
+```bash
+ruby tests/3scale/validate.rb
+python3 tests/3scale/test_flow.py
+oc -n devops get pipelineruns
+oc -n visa-argocd get applications.argoproj.io
+```
+
+For pipeline rollback, use the previous Helm release revision. For deployment
+rollback, review/revert the selected GitOps commit and reconcile through Argo.
+Reverting Git cannot restore externally deleted 3scale objects, tenants or keys;
+keep the runbook's deletion protections and operational recovery procedures.

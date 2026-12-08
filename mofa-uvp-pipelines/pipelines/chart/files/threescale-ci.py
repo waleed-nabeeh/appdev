@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Build 3scale configuration with its source-owned checks and publish a pinned OCI chart."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+import yaml
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(args, *, cwd=None, capture=False, include_stderr=False):
+    result = subprocess.run([str(a) for a in args], cwd=cwd, text=True,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None)
+    # Captured Git/registry errors may contain credentials; do not echo their bodies.
+    require(result.returncode == 0, f"{args[0]} {args[1]} failed (exit {result.returncode})")
+    return (result.stdout + (result.stderr if include_stderr else "")).strip() if capture else ""
+
+
+def load(path):
+    with open(path) as handle:
+        return yaml.safe_load(handle)
+
+
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, sort_keys=False, width=4096))
+
+
+def relative(root, value):
+    require(bool(value) and not Path(value).is_absolute(), "Expected a repository-relative path")
+    path = (root / value).resolve()
+    require(path != root.resolve() and root.resolve() in path.parents, "Path escapes repository")
+    return path
+
+
+def sources(config, version):
+    return [
+        {"repoURL": config["registry"].removeprefix("oci://"),
+         "chart": "threescale-crs", "targetRevision": version,
+         "helm": {"releaseName": config["releaseName"], "valueFiles": [
+             f"$values/{config['valuesDirectory']}/values.yaml",
+             f"$values/{config['valuesDirectory']}/openapi.yaml"]}},
+        {"repoURL": config["gitopsRepository"], "targetRevision": config["branch"], "ref": "values"},
+    ]
+
+
+class Flow:
+    def __init__(self, config, workspace):
+        self.config = config
+        self.work = Path(workspace).resolve()
+        self.source = self.work / "source"
+        self.gitops = self.work / "threescale-gitops"
+        self.out = self.work / "threescale-output"
+        self.state_file = self.work / "threescale-state.json"
+        self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+
+    def git(self, *args, cwd=None):
+        credential = os.environ.get("GIT_CREDENTIALS_FILE", "")
+        opts = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"]
+        if credential:
+            require(Path(credential).is_file(), "Git credential file is missing")
+            opts += ["-c", f"credential.helper=store --file={credential}"]
+        return run(["git", *opts, *args], cwd=cwd or self.gitops, capture=True)
+
+    def record(self):
+        self.state_file.write_text(json.dumps(self.state, indent=2))
+
+    def prepare(self, mode, first_deployment):
+        c = self.config
+        require(mode in ("validate", "publish"), "mode must be validate or publish")
+        require(re.fullmatch(r"[a-z][a-z0-9-]*", c["environment"]), "Invalid environment")
+        url = urlsplit(c["gitopsRepository"])
+        require(url.scheme == "https" and url.hostname and not url.username and not url.password,
+                "GitOps URL must be HTTPS without embedded credentials")
+        require(re.fullmatch(r"oci://[a-zA-Z0-9][a-zA-Z0-9.:-]*(/[a-zA-Z0-9._-]+)+", c["registry"]),
+                "OCI registry must contain a host/namespace without credentials, query or tag")
+        self.git("check-ref-format", "--branch", c["branch"], cwd=self.source)
+        require(not self.gitops.exists(), "Use a fresh workspace for each run")
+        self.git("clone", "--depth", "1", "--branch", c["branch"], "--",
+                 c["gitopsRepository"], self.gitops, cwd=self.work)
+        self.state = {"mode": mode, "baselineCommit": self.git("rev-parse", "HEAD"),
+                      "sourceCommit": self.git("rev-parse", "HEAD", cwd=self.source)}
+        chart = self.source / "charts/threescale-crs"
+        info = load(chart / "Chart.yaml")
+        version = str(info["version"])
+        require(info["name"] == "threescale-crs", "Unexpected chart name")
+        require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?", version),
+                "Chart.yaml must contain an approved SemVer without build metadata")
+        self.state["chartVersion"] = version
+        self.out.mkdir()
+        old = relative(self.gitops, c["valuesDirectory"])
+        baseline = self.work / "threescale-baseline"
+        build = ["python3", "values/tools/build.py", c["environment"], "--out", self.out]
+        if (old / "values.yaml").exists():
+            require((old / "openapi.yaml").is_file(), "Baseline openapi.yaml is missing")
+            baseline.mkdir()
+            shutil.copy2(old / "values.yaml", baseline / "values.yaml")
+            metadata = old / "release.yaml"
+            if metadata.exists():
+                release = load(metadata)
+                require(release["chart"] == "threescale-crs" and release["registry"] == c["registry"],
+                        "Baseline chart registry/name differs from configured registry")
+                baseline_chart = self.pull_verified(release["version"], release["digest"], "baseline-chart")
+            else:
+                baseline_chart = self.gitops / "charts/threescale-crs"
+                require((baseline_chart / "Chart.yaml").is_file(), "No legacy chart or OCI release baseline")
+            rendered = run(["helm", "template", c["releaseName"], baseline_chart,
+                            "-f", old / "values.yaml", "-f", old / "openapi.yaml"], capture=True)
+            (baseline / "rendered.yaml").write_text(rendered + "\n")
+            build += ["--baseline", baseline]
+        else:
+            require(first_deployment, "Environment values missing; explicitly authorize first-deployment")
+            require(not old.exists() or not any(old.iterdir()), "Incomplete environment baseline; repair it first")
+        # These source scripts validate copies/temporary files; never install tools at pipeline runtime.
+        run(["python3", "values/tests/run_tests.py"], cwd=self.source)
+        run(["bash", "charts/threescale-crs/tests/run.sh"], cwd=self.source)
+        run(build, cwd=self.source)
+        # Validate the existing Git-managed Application before any registry or Git write.
+        app_path = c.get("applicationFile", "")
+        if mode == "publish":
+            require(app_path, "Configure the existing Argo Application file in the GitOps branch before publishing")
+        if app_path:
+            app = load(relative(self.gitops, app_path))
+            require(app.get("kind") == "Application" and app.get("apiVersion") == "argoproj.io/v1alpha1",
+                    "applicationFile must contain exactly one Argo CD Application")
+            require(app["metadata"]["name"] == c["applicationName"] and
+                    app["metadata"]["namespace"] == c["argocdNamespace"], "Argo Application identity mismatch")
+            spec = app["spec"]
+            require(spec.get("project") and spec.get("destination"), "Incomplete existing Argo Application")
+            existing = spec.get("sources") or [spec.get("source", {})]
+            require(any(s.get("repoURL") == c["gitopsRepository"] and
+                        s.get("targetRevision") == c["branch"] for s in existing),
+                    "Application does not track the selected GitOps repository/branch")
+            require(len(existing) in (1, 2) and all(
+                s.get("repoURL") in (c["gitopsRepository"], c["registry"].removeprefix("oci://"))
+                for s in existing), "Application has unrelated sources; refusing to replace them")
+            old_helm = next((s.get("helm", {}) for s in existing if s.get("path") or s.get("chart")), {})
+            require(not (set(old_helm) - {"releaseName", "valueFiles"}),
+                    "Application has Helm overrides; review them before the OCI transition")
+            require(old_helm.get("releaseName", c["releaseName"]) == c["releaseName"],
+                    "Configured Helm release name differs from existing Application")
+            require(not spec.get("syncPolicy", {}).get("automated") or
+                    spec["syncPolicy"]["automated"].get("enabled") is False,
+                    "Disable automatic synchronization before the trial publication")
+            require(spec.get("syncPolicy", {}).get("automated") != {},
+                    "Disable automatic synchronization before the trial publication")
+            spec.pop("source", None)
+            spec["sources"] = sources(c, version)
+            # Preserve project, destination, policy, annotations and all unrelated settings.
+            self.state["application"] = app
+        self.record()
+        print(f"Validated {c['environment']}; source {self.state['sourceCommit']}; chart {version}")
+
+    def pull_verified(self, version, digest, directory):
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest)), "Invalid OCI digest")
+        require(re.fullmatch(r"[0-9A-Za-z.-]+", str(version)), "Invalid OCI version")
+        folder = self.work / directory
+        folder.mkdir(exist_ok=True)
+        log = run(["helm", "pull", f"{self.config['registry']}/threescale-crs",
+                   "--version", version, "--destination", folder], capture=True, include_stderr=True)
+        require(f"Digest: {digest}" in log, "OCI chart digest differs from recorded baseline")
+        archive = folder / f"threescale-crs-{version}.tgz"
+        import tarfile
+        with tarfile.open(archive) as package:
+            for member in package.getmembers():
+                require(not member.issym() and not member.islnk() and not member.isdev(), "Unsafe chart archive entry")
+                relative(folder, member.name)
+            package.extractall(folder)
+        return folder / "threescale-crs"
+
+    def publish(self):
+        if self.state["mode"] == "validate":
+            print("Validation only: no chart or Git writes")
+            return
+        version = self.state["chartVersion"]
+        dest = self.work / "threescale-package"
+        dest.mkdir()
+        run(["helm", "package", self.source / "charts/threescale-crs", "--destination", dest])
+        archive = dest / f"threescale-crs-{version}.tgz"
+        # A same-version artifact is reusable only if the packaged file is identical.
+        existing = self.work / "existing-chart"
+        existing.mkdir()
+        pull = subprocess.run(["helm", "pull", f"{self.config['registry']}/threescale-crs",
+                               "--version", version, "--destination", str(existing)], capture_output=True, text=True)
+        if pull.returncode == 0:
+            import tarfile
+            def content(path):
+                with tarfile.open(path) as package:
+                    return {m.name: (m.type, package.extractfile(m).read() if m.isfile() else m.linkname)
+                            for m in package.getmembers()}
+            require(content(archive) == content(existing / archive.name),
+                    "Chart version already exists with different content; increment Chart.yaml version")
+            log = pull.stdout + pull.stderr
+        else:
+            # Fail closed on TLS/auth/network errors, not as if the chart did not exist.
+            error = (pull.stdout + pull.stderr).lower()
+            require("not found" in error or "manifest_unknown" in error or "404" in error,
+                    "Cannot establish whether OCI chart version exists; check registry access")
+            log = run(["helm", "push", archive, self.config["registry"]], capture=True, include_stderr=True)
+        match = re.search(r"Digest:\s*(sha256:[0-9a-f]{64})", log)
+        require(match, "Registry did not return an OCI digest")
+        self.state["chartDigest"] = match.group(1)
+        self.record()
+        print(f"Chart published/reused: threescale-crs:{version} {match.group(1)}")
+
+    def update(self):
+        if self.state["mode"] == "validate":
+            return
+        c = self.config
+        self.git("fetch", "--depth", "1", "origin", c["branch"])
+        require(self.git("rev-parse", "FETCH_HEAD") == self.state["baselineCommit"],
+                "GitOps branch changed during validation; rerun against the new baseline")
+        target = relative(self.gitops, c["valuesDirectory"])
+        target.mkdir(parents=True, exist_ok=True)
+        for name in ("values.yaml", "openapi.yaml", "vault-inventory.yaml"):
+            shutil.copy2(self.out / name, target / name)
+        save(target / "release.yaml", {"sourceCommit": self.state["sourceCommit"], "chart": "threescale-crs",
+             "registry": c["registry"], "version": self.state["chartVersion"], "digest": self.state["chartDigest"]})
+        app_path = relative(self.gitops, c["applicationFile"])
+        save(app_path, self.state["application"])
+        self.git("add", "--", c["valuesDirectory"], c["applicationFile"])
+        if self.git("diff", "--cached", "--name-only"):
+            self.git("-c", "user.name=MOFA Pipeline", "-c", "user.email=pipelines@mofa.gov.sa", "commit",
+                     "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
+            # No force/rebase: a competing publication must re-run deletion gates.
+            self.git("push", "origin", f"HEAD:refs/heads/{c['branch']}")
+        self.state["gitopsCommit"] = self.git("rev-parse", "HEAD")
+        self.record()
+        print(f"GitOps updated: {c['branch']} {self.state['gitopsCommit']}")
+
+    def sync(self, enabled):
+        if not enabled:
+            print("Argo sync disabled; approve and reconcile the Git-managed Application before syncing")
+            return
+        require(self.state["mode"] == "publish", "sync requires publish mode")
+        c = self.config
+        command = ["oc", "-n", c["argocdNamespace"]]
+        def get():
+            return json.loads(run([*command, "get", "application.argoproj.io", c["applicationName"], "-o", "json"], capture=True))
+        app = get()
+        expected = self.state["application"]["spec"]
+        require(app["spec"] == expected,
+                "Live Application differs from Git. Reconcile its managing root/Application first, then rerun")
+        require(not app.get("operation") and app.get("status", {}).get("operationState", {}).get("phase") != "Running",
+                "Argo Application already has a running operation")
+        revisions = [self.state["chartVersion"], self.state["gitopsCommit"]]
+        patch = [{"op": "test", "path": "/metadata/resourceVersion", "value": app["metadata"]["resourceVersion"]},
+                 {"op": "add", "path": "/operation", "value": {"initiatedBy": {"username": "mofa-3scale-pipeline"},
+                  "sync": {"prune": False, "revisions": revisions, "sources": expected["sources"]}}}]
+        run([*command, "patch", "application.argoproj.io", c["applicationName"], "--type=json", "-p", json.dumps(patch)], capture=True)
+        deadline = time.monotonic() + int(c.get("healthTimeoutSeconds", 900))
+        while time.monotonic() < deadline:
+            app = get()
+            require(app["spec"] == expected, "Argo Application configuration changed during sync")
+            status = app.get("status", {})
+            operation = status.get("operationState", {})
+            ours = operation.get("operation", {}).get("sync", {}).get("revisions") == revisions
+            if ours:
+                require(operation.get("phase") not in ("Failed", "Error"), "Argo synchronization failed; inspect Application status")
+                if (operation.get("phase") == "Succeeded" and status.get("sync", {}).get("status") == "Synced"
+                        and status.get("sync", {}).get("revisions") == revisions
+                        and status.get("health", {}).get("status") == "Healthy"):
+                    print("3scale Argo Application is Synced and Healthy at the published revisions")
+                    return
+            time.sleep(5)
+        raise ValueError("Timed out waiting for the published revisions to become Synced and Healthy")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("stage", choices=["prepare", "publish", "update", "sync"])
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--workspace", required=True)
+    args = parser.parse_args()
+    config = load(args.config)
+    env = os.environ.get("TARGET_ENVIRONMENT", "preprod")
+    require(env in config["environments"], "Environment is not configured")
+    selected = {**config, **config["environments"][env], "environment": env}
+    require(selected["registry"].startswith("oci://"), "registry must start with oci://")
+    flow = Flow(selected, args.workspace)
+    if args.stage == "prepare":
+        flow.prepare(os.environ.get("RUN_MODE", "validate"), os.environ.get("FIRST_DEPLOYMENT", "false") == "true")
+    elif args.stage == "sync":
+        flow.sync(os.environ.get("SYNC_ARGOCD", "false") == "true")
+    else:
+        getattr(flow, args.stage)()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, yaml.YAMLError) as error:
+        print(f"3scale pipeline failed: {error}", file=sys.stderr)
+        sys.exit(1)

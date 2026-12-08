@@ -2,5 +2,5 @@ apiVersion: v2
 name: mofa-uvp-pipelines
 description: MOFA Unified Visa Platform build and release pipelines for OpenShift
 type: application
-version: 0.1.0
+version: 0.2.0-rc.1
 appVersion: "1.0"

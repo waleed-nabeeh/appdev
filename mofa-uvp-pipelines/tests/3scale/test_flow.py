@@ -1,0 +1,245 @@
+"""Transport-mocked flow tests. Source-owned test suites run separately against their real tools."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("threescale_ci", ROOT / "pipelines/chart/files/threescale-ci.py")
+ci = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci)
+
+
+class FlowTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.source = self.work / "source"
+        self.source.mkdir()
+        self.git(self.source, "init", "-q")
+        self.git(self.source, "config", "user.name", "Test")
+        self.git(self.source, "config", "user.email", "test@example.invalid")
+        ci.save(self.source / "charts/threescale-crs/Chart.yaml", {"apiVersion": "v2", "name": "threescale-crs", "version": "1.2.1"})
+        self.git(self.source, "add", ".")
+        self.git(self.source, "commit", "-qm", "source")
+        self.remote = self.root / "remote"
+        self.remote.mkdir()
+        self.git(self.remote, "init", "-q", "-b", "preprod")
+        self.git(self.remote, "config", "user.name", "Test")
+        self.git(self.remote, "config", "user.email", "test@example.invalid")
+        self.git(self.remote, "config", "receive.denyCurrentBranch", "updateInstead")
+        self.config = {"environment": "preprod", "branch": "preprod", "valuesDirectory": "envs/preprod",
+                       "applicationFile": "applications/3scale.yaml", "applicationName": "mofa-3scale-preprod",
+                       "argocdNamespace": "visa-argocd", "releaseName": "mofa-3scale-preprod",
+                       "gitopsRepository": "https://git.example.invalid/3scale-gitops", "registry": "oci://registry.example.invalid/charts"}
+        self.app = {"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+                    "metadata": {"name": "mofa-3scale-preprod", "namespace": "visa-argocd"},
+                    "spec": {"project": "existing-project", "destination": {"namespace": "existing-preprod", "server": "https://cluster.example.invalid"},
+                             "source": {"repoURL": self.config["gitopsRepository"], "targetRevision": "preprod", "path": "charts/threescale-crs"},
+                             "syncPolicy": {"syncOptions": ["PruneLast=true"]}}}
+        ci.save(self.remote / self.config["applicationFile"], self.app)
+        ci.save(self.remote / "envs/preprod/values.yaml", {"old": True})
+        ci.save(self.remote / "envs/preprod/openapi.yaml", {})
+        ci.save(self.remote / "charts/threescale-crs/Chart.yaml", {"name": "threescale-crs", "version": "1.2.0"})
+        (self.remote / "unrelated.txt").write_text("keep")
+        self.commit_remote()
+        self.flow = ci.Flow(self.config, self.work)
+        original_git = self.flow.git
+
+        def local_git(*args, **kwargs):
+            args = [str(self.remote) if a == self.config["gitopsRepository"] else a for a in args]
+            return original_git(*args, **kwargs)
+        self.flow.git = local_git
+        self.calls = []
+        self.real_run = ci.run
+        self.mock = patch.object(ci, "run", side_effect=self.command)
+        self.runner = self.mock.start()
+
+    def tearDown(self):
+        self.mock.stop()
+        self.temp.cleanup()
+
+    def git(self, directory, *args):
+        result = subprocess.run(["git", *args], cwd=directory, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def commit_remote(self):
+        self.git(self.remote, "add", ".")
+        self.git(self.remote, "commit", "-qm", "baseline")
+
+    def command(self, args, **kwargs):
+        self.calls.append([str(a) for a in args])
+        if args[0] == "git":
+            return self.real_run(args, **kwargs)
+        if args[:2] == ["helm", "template"]:
+            return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: old}"
+        if args[:2] == ["helm", "package"]:
+            return self.real_run(args, **kwargs)
+        if args[:2] == ["helm", "push"]:
+            return "Digest: sha256:" + "a" * 64
+        if args[:2] == ["python3", "values/tools/build.py"]:
+            out = Path(args[args.index("--out") + 1])
+            for name in ("values.yaml", "openapi.yaml", "vault-inventory.yaml"):
+                ci.save(out / name, {"generated": name})
+        return ""
+
+    def prepare(self, mode="publish", first=False):
+        self.flow.prepare(mode, first)
+
+    def test_validation_does_not_write_and_runs_both_suites_and_baseline(self):
+        before = self.git(self.remote, "rev-parse", "HEAD")
+        self.prepare("validate")
+        self.flow.publish()
+        self.flow.update()
+        self.flow.sync(False)
+        self.assertEqual(before, self.git(self.remote, "rev-parse", "HEAD"))
+        self.assertIn(["python3", "values/tests/run_tests.py"], self.calls)
+        self.assertIn(["bash", "charts/threescale-crs/tests/run.sh"], self.calls)
+        build = next(c for c in self.calls if c[:2] == ["python3", "values/tools/build.py"])
+        self.assertIn("--baseline", build)
+        self.assertFalse(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+    def test_publish_updates_selected_values_and_preserves_destination(self):
+        self.prepare()
+        self.flow.state["chartDigest"] = "sha256:" + "a" * 64
+        self.flow.update()
+        result = ci.load(self.remote / self.config["applicationFile"])
+        self.assertEqual(result["spec"]["destination"], self.app["spec"]["destination"])
+        self.assertEqual(result["spec"]["project"], "existing-project")
+        self.assertEqual(result["spec"]["sources"][1]["targetRevision"], "preprod")
+        self.assertEqual(result["spec"]["sources"][0]["helm"]["valueFiles"],
+                         ["$values/envs/preprod/values.yaml", "$values/envs/preprod/openapi.yaml"])
+        self.assertEqual((self.remote / "unrelated.txt").read_text(), "keep")
+        self.assertFalse((self.remote / "envs/dev").exists())
+        self.assertNotIn("source", result["spec"])
+
+    def test_concurrent_branch_change_fails_without_force_push(self):
+        self.prepare()
+        (self.remote / "unrelated.txt").write_text("new")
+        self.commit_remote()
+        self.flow.state["chartDigest"] = "sha256:" + "a" * 64
+        with self.assertRaisesRegex(ValueError, "branch changed"):
+            self.flow.update()
+        self.assertEqual((self.remote / "unrelated.txt").read_text(), "new")
+
+    def test_missing_baseline_requires_explicit_first_deployment(self):
+        shutil.rmtree(self.remote / "envs/preprod")
+        self.commit_remote()
+        with self.assertRaisesRegex(ValueError, "first-deployment"):
+            self.prepare()
+
+    def test_explicit_first_deployment_does_not_use_baseline(self):
+        shutil.rmtree(self.remote / "envs/preprod")
+        self.commit_remote()
+        self.prepare(first=True)
+        build = next(c for c in self.calls if c[:2] == ["python3", "values/tools/build.py"])
+        self.assertNotIn("--baseline", build)
+
+    def test_first_deployment_does_not_bypass_incomplete_baseline(self):
+        (self.remote / "envs/preprod/openapi.yaml").unlink()
+        self.commit_remote()
+        with self.assertRaisesRegex(ValueError, "openapi.yaml"):
+            self.prepare(first=True)
+
+    def test_gate_failure_blocks_all_writes(self):
+        def gate(args, **kwargs):
+            if args[:2] == ["python3", "values/tools/build.py"]:
+                raise ValueError("unapproved deletion")
+            return self.command(args, **kwargs)
+        self.runner.side_effect = gate
+        with self.assertRaisesRegex(ValueError, "unapproved deletion"):
+            self.prepare()
+        self.assertFalse(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+    def test_publish_requires_application_mapping(self):
+        self.config["applicationFile"] = ""
+        with self.assertRaisesRegex(ValueError, "Application file"):
+            self.prepare()
+
+    def test_wrong_application_branch_fails(self):
+        self.app["spec"]["source"]["targetRevision"] = "production"
+        ci.save(self.remote / self.config["applicationFile"], self.app)
+        self.commit_remote()
+        with self.assertRaisesRegex(ValueError, "does not track"):
+            self.prepare()
+
+    def test_autosync_empty_object_is_enabled_and_rejected(self):
+        self.app["spec"]["syncPolicy"]["automated"] = {}
+        ci.save(self.remote / self.config["applicationFile"], self.app)
+        self.commit_remote()
+        with self.assertRaisesRegex(ValueError, "automatic synchronization"):
+            self.prepare()
+
+    def test_paths_cannot_escape_repository(self):
+        for path in ("../outside", "/etc/passwd", "."):
+            with self.assertRaises(ValueError):
+                ci.relative(self.work, path)
+
+    def test_sync_off_never_calls_oc(self):
+        self.flow.sync(False)
+        self.assertFalse(any(c[0] == "oc" for c in self.calls))
+
+    def test_sync_does_not_patch_a_different_application_spec(self):
+        self.flow.state = {"mode": "publish", "application": self.app}
+        self.runner.side_effect = lambda *a, **k: json.dumps({"spec": {"project": "wrong"}})
+        with self.assertRaisesRegex(ValueError, "differs from Git"):
+            self.flow.sync(True)
+
+    def publish_transport(self, error=None, different=False):
+        original = subprocess.run
+        def transport(args, **kwargs):
+            if args[:2] == ["helm", "pull"]:
+                if error:
+                    return subprocess.CompletedProcess(args, 1, "", error)
+                folder = Path(args[args.index("--destination") + 1])
+                package = self.work / "threescale-package/threescale-crs-1.2.1.tgz"
+                shutil.copy2(package, folder / package.name)
+                if different:
+                    import tarfile, io
+                    with tarfile.open(folder / package.name, "w:gz") as archive:
+                        entry = tarfile.TarInfo("threescale-crs/Chart.yaml")
+                        entry.size = 9
+                        archive.addfile(entry, io.BytesIO(b"different"))
+                return subprocess.CompletedProcess(args, 0, "", "Digest: sha256:" + "a" * 64)
+            return original(args, **kwargs)
+        return patch.object(ci.subprocess, "run", side_effect=transport)
+
+    def test_existing_identical_chart_is_reused_without_push(self):
+        self.prepare()
+        with self.publish_transport():
+            self.flow.publish()
+        self.assertEqual(self.flow.state["chartDigest"], "sha256:" + "a" * 64)
+        self.assertFalse(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+    def test_existing_version_with_other_content_is_rejected(self):
+        self.prepare()
+        with self.publish_transport(different=True):
+            with self.assertRaisesRegex(ValueError, "different content"):
+                self.flow.publish()
+        self.assertFalse(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+    def test_registry_auth_error_does_not_trigger_push(self):
+        self.prepare()
+        with self.publish_transport(error="unauthorized"):
+            with self.assertRaisesRegex(ValueError, "registry access"):
+                self.flow.publish()
+        self.assertFalse(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+    def test_absent_chart_is_published_and_digest_recorded(self):
+        self.prepare()
+        with self.publish_transport(error="manifest_unknown: not found"):
+            self.flow.publish()
+        self.assertEqual(self.flow.state["chartDigest"], "sha256:" + "a" * 64)
+        self.assertTrue(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
