@@ -20,7 +20,8 @@ baseline.each { |key, resource| check(index[key] == resource, "Existing resource
 check(!baseline.key?(['Pipeline', 'application-3scale-ci']), '3scale must be opt-in')
 check(!baseline.key?(['Pipeline', 'application-3scale-run']), '3scale launcher must be opt-in')
 launcher = index.fetch(['Pipeline', 'application-3scale-run'])['spec']
-check(launcher['params'].map { |p| p['name'] } == %w[environment source-revision source-commit], 'Wrong launcher inputs')
+check(launcher['params'].map { |p| p['name'] } == %w[mode environment source-revision source-commit], 'Wrong launcher inputs')
+check(launcher['params'].find { |p| p['name'] == 'mode' }['default'] == 'validate', 'Unsafe launcher default')
 check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
 check(index.fetch(['Role', 'threescale-launcher'])['rules'] ==
       [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Overbroad launcher role')
@@ -61,7 +62,13 @@ config = YAML.safe_load(index.fetch(['ConfigMap', 'threescale-ci-config'])['data
 end
 check(!config['environments'].key?('prod'), 'Trial must not publish PROD')
 check(!index.key?(['Role', 'mofa-3scale-pipeline-sync']), 'Argo RBAC must be opt-in')
+trial = render('-f', 'config/3scale/values.yaml')
+trial_config = YAML.safe_load(trial.find { |d| d['kind'] == 'ConfigMap' && d['metadata']['name'] == 'threescale-ci-config' }['data']['config.yaml'])
+check(trial_config.dig('argocd', 'enabled') == false, 'Argo integration must be disabled in trial')
+check(trial_config.dig('environments', 'preprod', 'branch') == 'ocp-preprod', 'Wrong isolated trial branch')
+check(trial_config.dig('environments', 'preprod', 'valuesDirectory') == 'envs/preprod', 'Trial must retain preprod values path')
 rbac = render('--set', 'threeScaleCi.enabled=true', '--set', 'threeScaleCi.toolsImage=example.invalid/tools:test',
+              '--set', 'threeScaleCi.argocd.enabled=true',
               '--set', 'threeScaleCi.argocdRbac.enabled=true').find { |d| d['kind'] == 'Role' && d['metadata']['name'] == 'mofa-3scale-pipeline-sync' }
 check(rbac['rules'][0]['verbs'] == %w[get patch] && rbac['rules'][0]['resourceNames'].size == 3, 'Overbroad Argo permissions')
 Dir.mktmpdir('mofa-3scale-syntax') do |dir|

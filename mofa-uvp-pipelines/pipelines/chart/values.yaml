@@ -185,6 +185,8 @@ threeScaleCi:
   registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
   workspaceSize: 3Gi
   healthTimeoutSeconds: 900
+  argocd:
+    enabled: false
   argocdRbac:
     enabled: false
     namespace: visa-argocd

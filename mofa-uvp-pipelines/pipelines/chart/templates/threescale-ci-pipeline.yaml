@@ -1,6 +1,6 @@
 {{- if .Values.threeScaleCi.enabled }}
 {{- $image := required "threeScaleCi.toolsImage is required: prebuilt Bash/Git/Python3/PyYAML/Helm/Kustomize/oc image" .Values.threeScaleCi.toolsImage }}
-{{- if .Values.threeScaleCi.argocdRbac.enabled }}
+{{- if and .Values.threeScaleCi.argocd.enabled .Values.threeScaleCi.argocdRbac.enabled }}
 {{- range .Values.threeScaleCi.environments }}
 {{- if ne .argocdNamespace $.Values.threeScaleCi.argocdRbac.namespace }}
 {{- fail "threeScaleCi.argocdRbac.namespace must match every configured Argo Application namespace" }}
@@ -163,7 +163,7 @@ spec:
         - {name: registry-auth, workspace: registry-auth}
 {{- end }}
 {{- end }}
-{{- if .Values.threeScaleCi.argocdRbac.enabled }}
+{{- if and .Values.threeScaleCi.argocd.enabled .Values.threeScaleCi.argocdRbac.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -26,8 +26,9 @@ kind: Pipeline
 metadata:
   name: application-3scale-run
 spec:
-  description: Start here for a validation-only 3scale run. Automatically binds Secrets and creates a fresh workspace. Follow the child PipelineRun result for validation status.
+  description: Start here to validate or manually publish 3scale. Automatically binds Secrets and creates a fresh workspace. Argo synchronization is always disabled. Follow the child PipelineRun result for completion status.
   params:
+    - {name: mode, type: string, default: validate, description: "validate or publish; publish requires a full approved source commit"}
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: ""}
@@ -36,11 +37,13 @@ spec:
   tasks:
     - name: launch
       params:
+        - {name: mode, value: $(params.mode)}
         - {name: environment, value: $(params.environment)}
         - {name: source-revision, value: $(params.source-revision)}
         - {name: source-commit, value: $(params.source-commit)}
       taskSpec:
         params:
+          - {name: mode, type: string}
           - {name: environment, type: string}
           - {name: source-revision, type: string}
           - {name: source-commit, type: string}
@@ -50,6 +53,7 @@ spec:
           - name: launch
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
+              - {name: RUN_MODE, value: $(params.mode)}
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
               - {name: SOURCE_REVISION, value: $(params.source-revision)}
               - {name: SOURCE_COMMIT, value: $(params.source-commit)}
@@ -70,6 +74,9 @@ spec:
               environment = os.environ['TARGET_ENVIRONMENT']
               revision = os.environ['SOURCE_REVISION']
               commit = os.environ['SOURCE_COMMIT']
+              mode = os.environ['RUN_MODE']
+              if mode not in ('validate', 'publish'):
+                  sys.exit('Mode must be validate or publish')
               if environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
                   sys.exit('Environment is not configured')
               check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
@@ -77,8 +84,10 @@ spec:
                   sys.exit('Source revision must be a valid branch')
               if commit and not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
                   sys.exit('Source commit must be empty or a full 40-character SHA')
+              if mode == 'publish' and not commit:
+                  sys.exit('Publish requires the approved full source commit from the validation run')
               params = {'environment': environment, 'source-revision': revision, 'source-commit': commit,
-                        'mode': 'validate', 'first-deployment': 'false', 'sync-argocd': 'false'}
+                        'mode': mode, 'first-deployment': 'false', 'sync-argocd': 'false'}
               run = {
                   'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
                   'metadata': {'generateName': 'threescale-ci-', 'namespace': os.environ['RUN_NAMESPACE']},
@@ -97,11 +106,11 @@ spec:
                                         '-o', 'jsonpath={.metadata.name}'],
                                        input=json.dumps(run), text=True, capture_output=True)
               if created.returncode:
-                  sys.exit('Could not create the validation PipelineRun; check launcher service account permissions and admission policy')
+                  sys.exit('Could not create the PipelineRun; check launcher service account permissions and admission policy')
               name = created.stdout.strip()
               if not re.fullmatch(r'threescale-ci-[a-z0-9-]+', name):
                   sys.exit('Unexpected PipelineRun name returned by API')
               Path(os.environ['RUN_RESULT']).write_text(name)
-              print('Started validation PipelineRun: ' + name)
-              print('Follow this child run for validation status; launcher success only confirms creation.')
+              print('Started ' + mode + ' PipelineRun: ' + name)
+              print('Follow this child run for completion status; launcher success only confirms creation.')
 {{- end }}

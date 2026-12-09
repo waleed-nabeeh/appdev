@@ -11,9 +11,12 @@ only for an approved source commit; do not expose this publishing pipeline to un
 | Source, chart, runbook checks | unifiedVisa3scaleSource | dev (configurable source revision and optional exact commit) |
 | Dev generated configuration | 3scale-gitops | dev / envs/dev |
 | Test generated configuration | 3scale-gitops | test / envs/test |
-| Preprod generated configuration | 3scale-gitops | preprod / envs/preprod |
+| Preprod trial generated configuration | 3scale-gitops | ocp-preprod / envs/preprod |
 
 The supplied dev and preprod checkouts confirm `envs/dev` and `envs/preprod`.
+The customer overlay targets the isolated `ocp-preprod` trial branch. Create it
+from the existing `preprod` branch, preserving its full baseline, before running.
+Do not point an Argo Application at the trial branch during this test.
 The downloaded preprod export has an outer `3scale-gitops/` folder; the repository
 paths remain `charts/threescale-crs` and `envs/preprod`, without that export folder.
 The test path remains a configurable default checked at runtime. Branches must already exist; `main`/`master` are never
@@ -32,10 +35,13 @@ used as publication fallbacks. PROD/DR are deliberately absent from this trial.
    it to Quay. An existing version must contain identical chart files to be reused.
    Configure registry tag immutability to prevent competing publishers overwriting a version.
 6. Commit only `values.yaml`, `openapi.yaml`, `vault-inventory.yaml`, `release.yaml`
-   under the selected values directory, and the configured existing Application file.
-   The Application uses the OCI chart plus `$values` from the same GitOps branch.
-   Project, destination, sync policy and other Application settings are preserved.
-7. Optionally request Argo sync and wait for the exact chart/Git revisions to be
+   under the selected values directory. With `threeScaleCi.argocd.enabled: false`
+   (the default and current trial setting), Application YAML is not read or changed,
+   no Application mapping is required, and no Argo API calls are performed.
+7. When Argo integration is explicitly enabled later, validate the configured
+   existing Application before any publication and update its OCI chart/external
+   Git values references. Unexpected chart paths or values files are rejected.
+   Optionally request Argo sync and wait for the exact chart/Git revisions to be
    Synced/Healthy. The existing Application must first be reconciled from its Git
    definition by its managing root/process. The pipeline only patches its sync
    operation; it does not patch its spec or create Applications.
@@ -87,9 +93,9 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
 - The real Operator must watch the destination namespace; confirm its CRDs match
   the source chart's 3scale 2.16 schemas. Existing Vault entries/store, health checks,
   Keycloak clients/audience and Argo repository access must be ready.
-- Argo must support OCI Helm charts and Git-hosted external values. Verify the
+- For later Argo integration, Argo must support OCI Helm charts and Git-hosted external values. Verify the
   installed OpenShift GitOps version before enabling the OCI Application transition.
-- Configure `applicationFile` per environment: an existing single-document Argo
+- When `threeScaleCi.argocd.enabled` is true, configure `applicationFile` per environment: an existing single-document Argo
   Application YAML inside that GitOps branch. No guessed path or Application seed
   is generated. It must track the selected branch. Disable automatic sync for the
   trial so publication cannot unexpectedly deploy.
@@ -99,9 +105,10 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
 
 ## Install and validate
 
-Set the tools image in `config/3scale/values.yaml`. For publishing, also set the
-existing Application file paths and correct names/namespaces. Validation-only mode
-can run without an Application file. Keep the same Helm release/namespace:
+Set the tools image in `config/3scale/values.yaml`. The current overlay explicitly
+disables Argo integration and its RBAC, and selects GitOps branch `ocp-preprod`.
+Publishing in this configuration does not require an Application file.
+Keep the same Helm release/namespace:
 
 ```bash
 helm lint ./pipelines/chart -f config/application-build/values.yaml -f config/3scale/values.yaml
@@ -115,6 +122,7 @@ namespace `devops`. Select service account `pipeline` (or the configured chart
 service account), and use these inputs:
 
 ```text
+mode: validate
 environment: preprod
 source-revision: dev
 source-commit: empty (or an approved full commit SHA)
@@ -122,10 +130,13 @@ source-commit: empty (or an approved full commit SHA)
 
 No workspace selection is needed. The launcher binds the existing Git/registry
 Secrets, requests a fresh PVC using `threeScaleCi.workspaceSize` (default 3Gi),
-and starts `application-3scale-ci` with a one-hour timeout. It always sets
-`mode=validate`, `first-deployment=false`, and `sync-argocd=false`.
+and starts `application-3scale-ci` with a one-hour timeout. Mode defaults to
+`validate`. Select `publish` to package/push or reuse the chart and commit the
+selected environment files. Publish requires the approved full `source-commit`
+from the successful validation run. The launcher always sets
+`first-deployment=false` and `sync-argocd=false`.
 Follow the child name in the launcher's `pipeline-run` result/logs; launcher success
-only confirms creation, not successful validation. The child runs independently
+only confirms creation, not successful validation/publication. The child runs independently
 and is not cancelled by stopping the completed launcher. Existing PVC retention
 behavior is unchanged. The direct PipelineRun example remains available.
 
@@ -135,16 +146,21 @@ writes in this mode. The generated output remains in the run workspace PVC.
 Set `first-deployment: "true"` only after reviewing a genuinely absent environment;
 it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
 
-After validation, use a new PipelineRun with `mode: publish`, `sync-argocd: "false"`
-and the exact approved source commit. Inspect the Git diff and OCI reference/digest.
-Reconcile the existing Application definition from Git, then sync manually or use
-a new publish run with `sync-argocd: "true"`. Automatic sync must remain disabled
-for this trial. A no-change rerun reuses the chart and Git commit.
+After validation, start the launcher again with `mode: publish` and the exact
+approved source commit. Inspect the `ocp-preprod` Git diff and OCI reference/digest.
+Only the four environment files are written while Argo integration is disabled.
+The existing Application files and legacy Git chart remain unchanged. Success
+means chart publication and Git update, not deployment. A no-change rerun reuses
+the chart and Git commit. Existing Argo automated sync policies are not changed by
+this setting; the isolated trial branch must remain unwatched.
 
-For pipeline-driven sync, set `threeScaleCi.argocdRbac.enabled: true` and its actual
+For later pipeline-driven sync, explicitly enable `threeScaleCi.argocd.enabled`,
+configure the existing Application file, and set `threeScaleCi.argocdRbac.enabled: true` and its actual
 namespace (must match the configured Applications). Helm installs only get/patch
 permissions on the named 3scale Applications; Kubernetes RBAC cannot limit patch to
 the operation field. Use an authorized Helm installer for the cross-namespace Role.
+The launcher continues to request no sync; an explicitly reviewed direct run is
+required for synchronization. A sync request is rejected while integration is disabled.
 
 If publication races with another Git update, the run fails without force pushing;
 rerun all baseline gates. A chart may remain in Quay if the later Git update fails.

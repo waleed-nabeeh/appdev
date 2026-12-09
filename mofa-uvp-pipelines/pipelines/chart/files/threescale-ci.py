@@ -207,6 +207,8 @@ class Flow:
     def prepare(self, mode, first_deployment):
         c = self.config
         require(mode in ("validate", "publish"), "mode must be validate or publish")
+        require(os.environ.get('SYNC_ARGOCD') != 'true' or c.get('argocd', {}).get('enabled', False),
+                'Argo integration is disabled in Helm configuration')
         require(re.fullmatch(r"[a-z][a-z0-9-]*", c["environment"]), "Invalid environment")
         url = urlsplit(c["gitopsRepository"])
         require(url.scheme == "https" and url.hostname and not url.username and not url.password,
@@ -259,8 +261,10 @@ class Flow:
         run(["bash", "charts/threescale-crs/tests/run.sh"], cwd=self.source)
         run(build, cwd=self.source)
         # Validate the existing Git-managed Application before any registry or Git write.
-        app_path = c.get("applicationFile", "")
-        if mode == "publish":
+        manage_argo = c.get('argocd', {}).get('enabled', False)
+        self.state['manageArgo'] = manage_argo
+        app_path = c.get("applicationFile", "") if manage_argo else ''
+        if mode == "publish" and manage_argo:
             require(app_path, "Configure the existing Argo Application file in the GitOps branch before publishing")
         if app_path:
             app = load(relative(self.gitops, app_path))
@@ -274,14 +278,22 @@ class Flow:
             require(any(s.get("repoURL") == c["gitopsRepository"] and
                         s.get("targetRevision") == c["branch"] for s in existing),
                     "Application does not track the selected GitOps repository/branch")
-            require(len(existing) in (1, 2) and all(
-                s.get("repoURL") in (c["gitopsRepository"], c["registry"].removeprefix("oci://"))
-                for s in existing), "Application has unrelated sources; refusing to replace them")
+            legacy = len(existing) == 1 and existing[0].get('repoURL') == c['gitopsRepository'] and existing[0].get('path') == 'charts/threescale-crs'
+            oci = (len(existing) == 2 and
+                   existing[0].get('repoURL') == c['registry'].removeprefix('oci://') and
+                   existing[0].get('chart') == 'threescale-crs' and
+                   not existing[0].get('path') and
+                   existing[1] == {'repoURL': c['gitopsRepository'], 'targetRevision': c['branch'], 'ref': 'values'})
+            require(legacy or oci, 'Application source layout differs from the expected 3scale chart and values repository')
             old_helm = next((s.get("helm", {}) for s in existing if s.get("path") or s.get("chart")), {})
             require(not (set(old_helm) - {"releaseName", "valueFiles"}),
                     "Application has Helm overrides; review them before the OCI transition")
             require(old_helm.get("releaseName", c["releaseName"]) == c["releaseName"],
                     "Configured Helm release name differs from existing Application")
+            expected_values = (sources(c, version)[0]['helm']['valueFiles'] if oci else
+                               [f'../../{c["valuesDirectory"]}/values.yaml', f'../../{c["valuesDirectory"]}/openapi.yaml'])
+            require(old_helm.get('valueFiles', []) == expected_values,
+                    'Application values files differ from the validated environment inputs; review before migration')
             require(not spec.get("syncPolicy", {}).get("automated") or
                     spec["syncPolicy"]["automated"].get("enabled") is False,
                     "Disable automatic synchronization before the trial publication")
@@ -359,9 +371,12 @@ class Flow:
             shutil.copy2(self.out / name, target / name)
         save(target / "release.yaml", {"sourceCommit": self.state["sourceCommit"], "chart": "threescale-crs",
              "registry": c["registry"], "version": self.state["chartVersion"], "digest": self.state["chartDigest"]})
-        app_path = relative(self.gitops, c["applicationFile"])
-        save(app_path, self.state["application"])
-        self.git("add", "--", c["valuesDirectory"], c["applicationFile"])
+        changed = [str(target / name) for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml', 'release.yaml')]
+        if self.state.get('manageArgo', False):
+            app_path = relative(self.gitops, c["applicationFile"])
+            save(app_path, self.state["application"])
+            changed.append(str(app_path))
+        self.git("add", "--", *changed)
         if self.git("diff", "--cached", "--name-only"):
             self.git("-c", "user.name=MOFA Pipeline", "-c", "user.email=pipelines@mofa.gov.sa", "commit",
                      "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
@@ -373,8 +388,9 @@ class Flow:
 
     def sync(self, enabled):
         if not enabled:
-            print("Argo sync disabled; approve and reconcile the Git-managed Application before syncing")
+            print("Argo sync disabled; no Application API calls performed")
             return
+        require(self.config.get('argocd', {}).get('enabled', False), 'Argo integration is disabled in Helm configuration')
         require(self.state["mode"] == "publish", "sync requires publish mode")
         c = self.config
         command = ["oc", "-n", c["argocdNamespace"]]

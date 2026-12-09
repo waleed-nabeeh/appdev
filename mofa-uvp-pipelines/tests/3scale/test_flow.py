@@ -37,14 +37,15 @@ class FlowTest(unittest.TestCase):
         self.git(self.remote, "config", "user.name", "Test")
         self.git(self.remote, "config", "user.email", "test@example.invalid")
         self.git(self.remote, "config", "receive.denyCurrentBranch", "updateInstead")
-        self.config = {"environment": "preprod", "branch": "preprod", "valuesDirectory": "envs/preprod",
+        self.config = {"argocd": {"enabled": True}, "environment": "preprod", "branch": "preprod", "valuesDirectory": "envs/preprod",
                        "applicationFile": "applications/3scale.yaml", "applicationName": "mofa-3scale-preprod",
                        "argocdNamespace": "visa-argocd", "releaseName": "mofa-3scale-preprod",
                        "gitopsRepository": "https://git.example.invalid/3scale-gitops", "registry": "oci://registry.example.invalid/charts"}
         self.app = {"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
                     "metadata": {"name": "mofa-3scale-preprod", "namespace": "visa-argocd"},
                     "spec": {"project": "existing-project", "destination": {"namespace": "existing-preprod", "server": "https://cluster.example.invalid"},
-                             "source": {"repoURL": self.config["gitopsRepository"], "targetRevision": "preprod", "path": "charts/threescale-crs"},
+                             "source": {"repoURL": self.config["gitopsRepository"], "targetRevision": "preprod", "path": "charts/threescale-crs",
+                                        "helm": {"valueFiles": ["../../envs/preprod/values.yaml", "../../envs/preprod/openapi.yaml"]}},
                              "syncPolicy": {"syncOptions": ["PruneLast=true"]}}}
         ci.save(self.remote / self.config["applicationFile"], self.app)
         ci.save(self.remote / "envs/preprod/values.yaml", {"old": True})
@@ -165,6 +166,46 @@ class FlowTest(unittest.TestCase):
         self.config["applicationFile"] = ""
         with self.assertRaisesRegex(ValueError, "Application file"):
             self.prepare()
+
+    def test_publish_with_argo_disabled_updates_only_environment_files(self):
+        self.config['argocd']['enabled'] = False
+        self.config['applicationFile'] = ''
+        self.config['branch'] = 'ocp-preprod'
+        original_preprod = self.git(self.remote, 'rev-parse', 'refs/heads/preprod')
+        self.git(self.remote, 'checkout', '-qb', 'ocp-preprod')
+        original = (self.remote / 'applications/3scale.yaml').read_bytes()
+        self.prepare()
+        self.flow.state['chartDigest'] = 'sha256:' + 'a' * 64
+        self.flow.update()
+        self.flow.sync(False)
+        self.assertEqual((self.remote / 'applications/3scale.yaml').read_bytes(), original)
+        self.assertNotIn('application', self.flow.state)
+        self.assertTrue((self.remote / 'envs/preprod/release.yaml').is_file())
+        self.assertEqual(self.git(self.remote, 'rev-parse', 'refs/heads/preprod'), original_preprod)
+        self.assertFalse(any(call[0] == 'oc' for call in self.calls))
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            self.flow.sync(True)
+
+    def test_argo_disabled_rejects_sync_before_any_publication(self):
+        self.config['argocd']['enabled'] = False
+        with patch.dict(os.environ, {'SYNC_ARGOCD': 'true'}), self.assertRaisesRegex(ValueError, 'disabled'):
+            self.prepare()
+        self.assertFalse(any(call[:2] == ['helm', 'push'] for call in self.calls))
+
+    def test_unexpected_application_chart_or_values_are_rejected(self):
+        source = self.app['spec']['source']
+        for path, values in (('charts/unrelated', ['../../envs/preprod/values.yaml', '../../envs/preprod/openapi.yaml']),
+                             ('charts/threescale-crs', ['../../envs/preprod/values.yaml', '../../envs/preprod/openapi.yaml', 'extra.yaml'])):
+            with self.subTest(path=path, values=values):
+                source['path'] = path
+                source['helm']['valueFiles'] = values
+                ci.save(self.remote / self.config['applicationFile'], self.app)
+                self.commit_remote()
+                with self.assertRaisesRegex(ValueError, 'source layout|values files'):
+                    self.prepare()
+                shutil.rmtree(self.flow.gitops)
+                shutil.rmtree(self.flow.out)
+                shutil.rmtree(self.work / 'threescale-baseline')
 
     def test_wrong_application_branch_fails(self):
         self.app["spec"]["source"]["targetRevision"] = "production"
@@ -379,7 +420,7 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result_path = Path(directory) / 'result'
             env = {e['name']: e['value'] for e in self.step['env']}
-            env.update(TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
+            env.update(RUN_MODE='validate', TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
                        RUN_RESULT=str(result_path))
             env.update(overrides or {})
             real_run = subprocess.run
@@ -394,7 +435,7 @@ class LauncherTest(unittest.TestCase):
                 exec(compile(self.step['script'], '<rendered-launcher>', 'exec'), {})
             self.assertEqual(result_path.read_text(), 'threescale-ci-abc12')
 
-    def test_launcher_binds_fresh_workspace_and_locks_validation_mode(self):
+    def test_launcher_binds_fresh_workspace_and_defaults_to_validation(self):
         self.launch({'SOURCE_COMMIT': 'a' * 40})
         run = self.requests[0]
         self.assertNotIn('workspaces', self.pipeline['spec'])
@@ -412,10 +453,18 @@ class LauncherTest(unittest.TestCase):
 
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
         for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
-                        {'SOURCE_REVISION': 'dev; echo injected'}, {'SOURCE_COMMIT': 'short'}):
+                        {'SOURCE_REVISION': 'dev; echo injected'}, {'SOURCE_COMMIT': 'short'},
+                        {'RUN_MODE': 'publish'}, {'RUN_MODE': 'unknown'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
+
+    def test_launcher_allows_pinned_publication_but_never_sync(self):
+        self.launch({'RUN_MODE': 'publish', 'SOURCE_COMMIT': 'b' * 40})
+        params = {p['name']: p['value'] for p in self.requests[0]['spec']['params']}
+        self.assertEqual(params['mode'], 'publish')
+        self.assertEqual(params['source-commit'], 'b' * 40)
+        self.assertEqual(params['sync-argocd'], 'false')
 
     def test_launcher_reports_api_failure(self):
         with self.assertRaisesRegex(SystemExit, 'Could not create'):
