@@ -2,7 +2,7 @@
 
 `application-3scale-ci` is a manual standalone trial. Release-manifest orchestration,
 approval enforcement and Black Duck integration are separate changes. Run publication
-only for an approved source commit; do not expose this publishing pipeline to untrusted PRs.
+only from trusted source; do not expose this publishing pipeline to untrusted PRs.
 
 ## Repositories and branches
 
@@ -122,32 +122,34 @@ namespace `devops`. Select service account `pipeline` (or the configured chart
 service account), and use these inputs:
 
 ```text
-mode: validate
+mode: publish
 environment: preprod
 source-revision: dev
-source-commit: empty (or an approved full commit SHA)
+source-commit: empty (optional exact commit override)
 ```
 
 No workspace selection is needed. The launcher binds the existing Git/registry
 Secrets, requests a fresh PVC using `threeScaleCi.workspaceSize` (default 3Gi),
 and starts `application-3scale-ci` with a one-hour timeout. Mode defaults to
-`validate`. Select `publish` to package/push or reuse the chart and commit the
-selected environment files. Publish requires the approved full `source-commit`
-from the successful validation run. The launcher always sets
+`publish`: clone source once, run both test suites and the environment build,
+package/push or reuse the chart, then commit the selected environment files in
+the same run. Leave `source-commit` empty to use the selected branch; the run
+records the resolved SHA automatically and uses the same checkout throughout.
+A separate validation run and manual SHA copying are not required. The launcher always sets
 `first-deployment=false` and `sync-argocd=false`.
 Follow the child name in the launcher's `pipeline-run` result/logs; launcher success
 only confirms creation, not successful validation/publication. The child runs independently
 and is not cancelled by stopping the completed launcher. Existing PVC retention
 behavior is unchanged. The direct PipelineRun example remains available.
 
-The example validates **preprod** and performs no Git/Quay/Argo writes. Follow the
-`validate-source` logs; `publish-chart`, `update-gitops` and `argocd-sync` report no
-writes in this mode. The generated output remains in the run workspace PVC.
+The example runs the full **preprod** publication flow against `ocp-preprod`.
+Validation failures block publication and GitOps updates. For an optional
+read-only check, choose `mode=validate`; chart publication and GitOps writes are
+then skipped. Generated output remains in the run workspace PVC.
 Set `first-deployment: "true"` only after reviewing a genuinely absent environment;
 it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
 
-After validation, start the launcher again with `mode: publish` and the exact
-approved source commit. Inspect the `ocp-preprod` Git diff and OCI reference/digest.
+After the run, inspect the `ocp-preprod` Git diff and OCI reference/digest.
 Only the four environment files are written while Argo integration is disabled.
 The existing Application files and legacy Git chart remain unchanged. Success
 means chart publication and Git update, not deployment. A no-change rerun reuses

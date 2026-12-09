@@ -28,7 +28,7 @@ metadata:
 spec:
   description: Start here to validate or manually publish 3scale. Automatically binds Secrets and creates a fresh workspace. Argo synchronization is always disabled. Follow the child PipelineRun result for completion status.
   params:
-    - {name: mode, type: string, default: validate, description: "validate or publish; publish requires a full approved source commit"}
+    - {name: mode, type: string, default: publish, description: "publish runs clone, validation, build, chart publication and GitOps update together; validate is an optional read-only check"}
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: ""}
@@ -84,8 +84,6 @@ spec:
                   sys.exit('Source revision must be a valid branch')
               if commit and not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
                   sys.exit('Source commit must be empty or a full 40-character SHA')
-              if mode == 'publish' and not commit:
-                  sys.exit('Publish requires the approved full source commit from the validation run')
               params = {'environment': environment, 'source-revision': revision, 'source-commit': commit,
                         'mode': mode, 'first-deployment': 'false', 'sync-argocd': 'false'}
               run = {

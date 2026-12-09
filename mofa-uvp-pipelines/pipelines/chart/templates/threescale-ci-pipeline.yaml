@@ -30,7 +30,7 @@ spec:
       description: Configured environment (dev, test or preprod); determines GitOps branch and values directory.
     - name: mode
       type: string
-      default: validate
+      default: publish
       description: validate performs no remote writes; publish also publishes/reuses the chart and updates GitOps.
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: ""}

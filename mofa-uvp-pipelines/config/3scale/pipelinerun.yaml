@@ -12,7 +12,7 @@ spec:
     pipeline: 1h0m0s
   params:
     - {name: environment, value: preprod}
-    - {name: mode, value: validate}
+    - {name: mode, value: publish}
     - {name: source-revision, value: dev}
     - {name: source-commit, value: ""}
     - {name: first-deployment, value: "false"}

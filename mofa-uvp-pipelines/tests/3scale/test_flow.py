@@ -420,7 +420,8 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result_path = Path(directory) / 'result'
             env = {e['name']: e['value'] for e in self.step['env']}
-            env.update(RUN_MODE='validate', TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
+            defaults = {p['name']: p.get('default', '') for p in self.pipeline['spec']['params']}
+            env.update(RUN_MODE=defaults['mode'], TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
                        RUN_RESULT=str(result_path))
             env.update(overrides or {})
             real_run = subprocess.run
@@ -435,8 +436,8 @@ class LauncherTest(unittest.TestCase):
                 exec(compile(self.step['script'], '<rendered-launcher>', 'exec'), {})
             self.assertEqual(result_path.read_text(), 'threescale-ci-abc12')
 
-    def test_launcher_binds_fresh_workspace_and_defaults_to_validation(self):
-        self.launch({'SOURCE_COMMIT': 'a' * 40})
+    def test_launcher_runs_full_flow_without_manual_commit(self):
+        self.launch()
         run = self.requests[0]
         self.assertNotIn('workspaces', self.pipeline['spec'])
         self.assertEqual(run['metadata'], {'generateName': 'threescale-ci-', 'namespace': 'devops'})
@@ -444,8 +445,8 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(spec['taskRunTemplate']['serviceAccountName'], 'pipeline')
         self.assertEqual(spec['timeouts']['pipeline'], '1h0m0s')
         params = {p['name']: p['value'] for p in spec['params']}
-        self.assertEqual(params, {'environment': 'preprod', 'source-revision': 'dev', 'source-commit': 'a' * 40,
-                                 'mode': 'validate', 'first-deployment': 'false', 'sync-argocd': 'false'})
+        self.assertEqual(params, {'environment': 'preprod', 'source-revision': 'dev', 'source-commit': '',
+                                 'mode': 'publish', 'first-deployment': 'false', 'sync-argocd': 'false'})
         workspaces = {w['name']: w for w in spec['workspaces']}
         self.assertEqual(workspaces['source']['volumeClaimTemplate']['spec']['resources']['requests']['storage'], '3Gi')
         for name in ('git-credentials', 'registry-auth'):
@@ -454,7 +455,7 @@ class LauncherTest(unittest.TestCase):
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
         for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
                         {'SOURCE_REVISION': 'dev; echo injected'}, {'SOURCE_COMMIT': 'short'},
-                        {'RUN_MODE': 'publish'}, {'RUN_MODE': 'unknown'}):
+                        {'RUN_MODE': 'unknown'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
@@ -465,6 +466,11 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(params['mode'], 'publish')
         self.assertEqual(params['source-commit'], 'b' * 40)
         self.assertEqual(params['sync-argocd'], 'false')
+
+    def test_read_only_validation_remains_optional(self):
+        self.launch({'RUN_MODE': 'validate'})
+        params = {p['name']: p['value'] for p in self.requests[0]['spec']['params']}
+        self.assertEqual(params['mode'], 'validate')
 
     def test_launcher_reports_api_failure(self):
         with self.assertRaisesRegex(SystemExit, 'Could not create'):

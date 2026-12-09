@@ -438,7 +438,7 @@ def main():
     require(selected["registry"].startswith("oci://"), "registry must start with oci://")
     flow = Flow(selected, args.workspace)
     if args.stage == "prepare":
-        flow.prepare(os.environ.get("RUN_MODE", "validate"), os.environ.get("FIRST_DEPLOYMENT", "false") == "true")
+        flow.prepare(os.environ.get("RUN_MODE", "publish"), os.environ.get("FIRST_DEPLOYMENT", "false") == "true")
     elif args.stage == "sync":
         flow.sync(os.environ.get("SYNC_ARGOCD", "false") == "true")
     else:

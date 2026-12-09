@@ -21,7 +21,7 @@ check(!baseline.key?(['Pipeline', 'application-3scale-ci']), '3scale must be opt
 check(!baseline.key?(['Pipeline', 'application-3scale-run']), '3scale launcher must be opt-in')
 launcher = index.fetch(['Pipeline', 'application-3scale-run'])['spec']
 check(launcher['params'].map { |p| p['name'] } == %w[mode environment source-revision source-commit], 'Wrong launcher inputs')
-check(launcher['params'].find { |p| p['name'] == 'mode' }['default'] == 'validate', 'Unsafe launcher default')
+check(launcher['params'].find { |p| p['name'] == 'mode' }['default'] == 'publish', 'Launcher must default to the complete single-run flow')
 check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
 check(index.fetch(['Role', 'threescale-launcher'])['rules'] ==
       [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Overbroad launcher role')
@@ -32,7 +32,7 @@ tasks = spec['tasks'].to_h { |task| [task['name'], task] }
 check(tasks.keys == %w[clone-source validate-source publish-chart update-gitops argocd-sync], 'Wrong 3scale task order')
 tasks.keys.each_cons(2) { |a, b| check(tasks[b]['runAfter'] == [a], 'Broken stage dependency') }
 defaults = spec['params'].to_h { |p| [p['name'], p['default']] }
-check(defaults['mode'] == 'validate' && defaults['sync-argocd'] == 'false', 'Unsafe run defaults')
+check(defaults['mode'] == 'publish' && defaults['sync-argocd'] == 'false', 'Run must default to full publication without Argo sync')
 check(defaults['source-revision'] == 'dev', 'Wrong source branch')
 definitions = tasks.transform_values { |task| task['taskSpec'] || index.fetch(['Task', task['taskRef']['name']])['spec'] }
 %w[validate-source update-gitops].each do |stage|
@@ -83,6 +83,6 @@ Dir.mktmpdir('mofa-3scale-syntax') do |dir|
 end
 run = YAML.safe_load(File.read('config/3scale/pipelinerun.yaml'))
 check(run.dig('spec', 'pipelineRef', 'name') == 'application-3scale-ci', 'Wrong example pipeline')
-check(run.dig('spec', 'params').find { |p| p['name'] == 'mode' }['value'] == 'validate', 'Example writes by default')
+check(run.dig('spec', 'params').find { |p| p['name'] == 'mode' }['value'] == 'publish', 'Example must use the complete single-run flow')
 check(run.dig('spec', 'params').find { |p| p['name'] == 'source-revision' }['value'] == 'dev', 'Wrong example source branch')
 puts '3scale Helm graph, existing-resource parity, parameters, workspaces, results, RBAC and shell checks passed.'
