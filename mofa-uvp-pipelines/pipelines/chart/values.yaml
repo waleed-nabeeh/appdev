@@ -216,6 +216,9 @@ threeScaleCi:
 
 foundationCi:
   enabled: false
+  launcher:
+    enabled: false
+    image: ""
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
   sourceRevision: dev
   chartPath: app-chart/1.0.0

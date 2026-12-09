@@ -1,0 +1,122 @@
+{{- if and .Values.foundationCi.enabled .Values.foundationCi.launcher.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: helm-chart-launcher
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: helm-chart-launcher
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: helm-chart-launcher
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-helm-chart-publish
+spec:
+  description: Validate, package and publish a selected Helm chart to Quay using the existing Foundation CI pipeline. No GitOps updates or deployment. Follow the child PipelineRun for completion status.
+  params:
+    - {name: source-url, type: string, default: {{ .Values.foundationCi.sourceUrl | quote }}}
+    - {name: source-revision, type: string, default: {{ .Values.foundationCi.sourceRevision | quote }}}
+    - {name: chart-path, type: string, default: {{ .Values.foundationCi.chartPath | quote }}}
+    - {name: chart-version, type: string, default: {{ .Values.foundationCi.chartVersion | quote }}}
+    - {name: values-file, type: string, default: "", description: "Optional repository-relative values file used for validation only"}
+  results:
+    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+  tasks:
+    - name: launch
+      params:
+        - {name: source-url, value: $(params.source-url)}
+        - {name: chart-path, value: $(params.chart-path)}
+        - {name: chart-version, value: $(params.chart-version)}
+        - {name: values-file, value: $(params.values-file)}
+        - {name: source-revision, value: $(params.source-revision)}
+      taskSpec:
+        params:
+          - {name: source-url, type: string}
+          - {name: chart-path, type: string}
+          - {name: chart-version, type: string}
+          - {name: values-file, type: string}
+          - {name: source-revision, type: string}
+        results:
+          - name: pipeline-run
+        steps:
+          - name: launch
+            image: {{ required "foundationCi.launcher.image is required" .Values.foundationCi.launcher.image | quote }}
+            env:
+              - {name: SOURCE_URL, value: $(params.source-url)}
+              - {name: CHART_PATH, value: $(params.chart-path)}
+              - {name: CHART_VERSION, value: $(params.chart-version)}
+              - {name: VALUES_FILE, value: $(params.values-file)}
+              - {name: SOURCE_REVISION, value: $(params.source-revision)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
+              - {name: WORKSPACE_SIZE, value: {{ .Values.foundationCi.workspaceSize | quote }}}
+              - {name: RUN_RESULT, value: $(results.pipeline-run.path)}
+            script: |
+              #!/usr/bin/env python3
+              import json
+              import os
+              from pathlib import Path
+              import re
+              import subprocess
+              import sys
+              from pathlib import PurePosixPath
+              from urllib.parse import urlsplit
+
+              url = os.environ['SOURCE_URL']
+              revision = os.environ['SOURCE_REVISION']
+              target = urlsplit(url)
+              if not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9._~%/-]+', url) or target.username or target.password:
+                  sys.exit('Source URL must be HTTPS without embedded credentials')
+              for key in ('CHART_PATH', 'VALUES_FILE'):
+                  value = os.environ[key]
+                  if (key == 'CHART_PATH' and not value) or value.startswith('/') or '..' in PurePosixPath(value).parts or chr(92) in value or any(c in value for c in (chr(13), chr(10))):
+                      sys.exit('Chart and values paths must remain within the source repository')
+              version = os.environ['CHART_VERSION']
+              if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?', version):
+                  sys.exit('Chart version must be SemVer')
+              check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
+              if check.returncode or not re.fullmatch(r'[A-Za-z0-9._/-]+', revision) or revision.startswith('-') or revision == 'HEAD':
+                  sys.exit('Source revision must be a valid branch')
+              params = {'source-url': url, 'source-revision': revision,
+                        'chart-path': os.environ['CHART_PATH'], 'chart-version': version,
+                        'values-file': os.environ['VALUES_FILE']}
+              run = {
+                  'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                  'metadata': {'generateName': 'helm-chart-publish-', 'namespace': os.environ['RUN_NAMESPACE']},
+                  'spec': {
+                      'pipelineRef': {'name': 'application-foundation-ci'},
+                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                      'timeouts': {'pipeline': '30m0s'},
+                      'params': [{'name': name, 'value': value} for name, value in params.items()],
+                      'workspaces': [
+                          {'name': 'source', 'volumeClaimTemplate': {'spec': {
+                              'accessModes': ['ReadWriteOnce'],
+                              'resources': {'requests': {'storage': os.environ['WORKSPACE_SIZE']}}}}},
+                          {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
+                          {'name': 'registry-auth', 'secret': {'secretName': 'registry-auth'}}]}}
+              created = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-',
+                                        '-o', 'jsonpath={.metadata.name}'],
+                                       input=json.dumps(run), text=True, capture_output=True)
+              if created.returncode:
+                  sys.exit('Could not create the PipelineRun; check launcher service account permissions and admission policy')
+              name = created.stdout.strip()
+              if not re.fullmatch(r'helm-chart-publish-[a-z0-9-]+', name):
+                  sys.exit('Unexpected PipelineRun name returned by API')
+              Path(os.environ['RUN_RESULT']).write_text(name)
+              print('Started Helm chart publication PipelineRun: ' + name)
+              print('Follow this child run for completion status; launcher success only confirms creation.')
+{{- end }}
