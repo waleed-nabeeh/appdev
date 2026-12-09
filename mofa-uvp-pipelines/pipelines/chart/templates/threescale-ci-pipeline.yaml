@@ -100,6 +100,9 @@ spec:
               - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+              - {name: GIT_HTTP_AUTH, value: basic}
+{{- end }}
 {{- if eq $stage "validate-source" }}
               - {name: GIT_ACCESS_DEBUG, value: "true"}
 {{- end }}

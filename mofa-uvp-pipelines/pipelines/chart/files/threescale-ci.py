@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build 3scale configuration with its source-owned checks and publish a pinned OCI chart."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -20,10 +21,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def run(args, *, cwd=None, capture=False, include_stderr=False):
+def run(args, *, cwd=None, capture=False, include_stderr=False, env=None):
     result = subprocess.run([str(a) for a in args], cwd=cwd, text=True,
                             stdout=subprocess.PIPE if capture else None,
-                            stderr=subprocess.PIPE if capture else None)
+                            stderr=subprocess.PIPE if capture else None, env=env)
     # Classify errors without echoing raw Git/registry output, URLs or credentials.
     if result.returncode:
         operation = str(args[1])
@@ -67,6 +68,25 @@ def relative(root, value):
     return path
 
 
+def basic_git_env(url, fields, environment):
+    parsed = urlsplit(url)
+    require(parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment and not any(c in url for c in '\r\n'),
+            'Explicit Git authentication requires a credential-free HTTPS repository URL')
+    require(fields.get('username') and fields.get('password'), 'Git credential lookup did not return both fields')
+    env = dict(environment)
+    count = env.get('GIT_CONFIG_COUNT', '') or '0'
+    require(count.isdigit() and int(count) < 100, 'Invalid Git runtime configuration count')
+    count = int(count)
+    token = base64.b64encode((fields['username'] + ':' + fields['password']).encode()).decode()
+    # Reset headers only for this exact repository, preserving all other config.
+    for index, value in enumerate(('', 'Authorization: Basic ' + token), count):
+        env[f'GIT_CONFIG_KEY_{index}'] = f'http.{url}.extraHeader'
+        env[f'GIT_CONFIG_VALUE_{index}'] = value
+    env['GIT_CONFIG_COUNT'] = str(count + 2)
+    return env
+
+
 def sources(config, version):
     return [
         {"repoURL": config["registry"].removeprefix("oci://"),
@@ -95,7 +115,19 @@ class Flow:
         return ["git", *opts, *args]
 
     def git(self, *args, cwd=None):
-        return run(self.git_command(*args), cwd=cwd or self.gitops, capture=True)
+        env = None
+        if os.environ.get('GIT_HTTP_AUTH') == 'basic' and args[0] in ('clone', 'fetch', 'push'):
+            url = self.config['gitopsRepository']
+            try:
+                credential = subprocess.run(self.git_command('credential', 'fill'), cwd=self.work,
+                                            input='url=' + url + '\n\n', text=True, capture_output=True,
+                                            timeout=25)
+            except subprocess.TimeoutExpired:
+                raise ValueError('Git credential lookup timed out before explicit Basic authentication') from None
+            require(credential.returncode == 0, 'Git credential lookup failed before explicit Basic authentication')
+            fields = dict(line.split('=', 1) for line in credential.stdout.splitlines() if '=' in line)
+            env = basic_git_env(url, fields, os.environ)
+        return run(self.git_command(*args), cwd=cwd or self.gitops, capture=True, env=env)
 
     def debug_git_access(self):
         # Never print raw config, helper output, URLs, headers or Git stderr.
@@ -114,8 +146,10 @@ class Flow:
                'GIT_CURL_VERBOSE': '0', 'GIT_TRACE2': '0', 'GIT_TRACE2_EVENT': '0',
                'GIT_TRACE2_PERF': '0'}
 
-        def execute(*args, input=None, trace=False):
+        def execute(*args, input=None, trace=False, basic_fields=None):
             selected_env = dict(env)
+            if basic_fields is not None:
+                selected_env = basic_git_env(args[-2], basic_fields, selected_env)
             if trace:
                 selected_env.update(GIT_TRACE_CURL='1', GIT_TRACE_CURL_NO_DATA='1', GIT_TRACE_REDACT='1')
             # A rejected HTTP credential can make Git erase a store entry. Probe
@@ -156,6 +190,11 @@ class Flow:
                     r'Recv header: www-authenticate:\s*(Basic|Bearer|Negotiate|NTLM|Digest)\b', probe.stderr, re.I)))
                 outcome = 'readable' if probe.returncode == 0 else 'ref-missing' if probe.returncode == 2 else 'failed'
                 print(f'{label}: remote={outcome} exit={probe.returncode} HTTP-statuses={",".join(codes) or "unavailable"} auth-challenges={",".join(methods) or "unavailable"}', flush=True)
+                if fields.get('username') and fields.get('password'):
+                    basic = execute('ls-remote', '--exit-code', '--', url, ref, trace=True, basic_fields=fields)
+                    statuses = re.findall(r'Recv header: HTTP/\S+\s+(\d{3})\b', basic.stderr, re.I)
+                    result = 'readable' if basic.returncode == 0 else 'ref-missing' if basic.returncode == 2 else 'failed'
+                    print(f'{label}: explicit-basic remote={result} exit={basic.returncode} HTTP-statuses={",".join(statuses) or "unavailable"}', flush=True)
             except subprocess.TimeoutExpired:
                 print(f'{label}: diagnostic probe timed out (25s limit per command)', flush=True)
             except OSError:
@@ -177,7 +216,7 @@ class Flow:
         self.git("check-ref-format", "--branch", c["branch"], cwd=self.source)
         require(not self.gitops.exists(), "Use a fresh workspace for each run")
         print(f"Reading GitOps baseline from branch {c['branch']}", flush=True)
-        print('Git authentication setup: build-compatible HOME/store; diagnostics v1 available', flush=True)
+        print('Git authentication setup: build-compatible HOME/store; repository-scoped explicit Basic for transport when enabled', flush=True)
         if os.environ.get('GIT_ACCESS_DEBUG') == 'true':
             self.debug_git_access()
         self.git("clone", "--depth", "1", "--branch", c["branch"], "--",

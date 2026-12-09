@@ -51,12 +51,19 @@ category instead of raw output that might contain a PAT.
 Git authentication follows the application build pipelines: copy the existing Git
 Secret files into the private Task HOME, restrict their permissions, and enable
 the global `store` credential helper. Existing `.gitconfig` settings are retained.
+The 3scale GitOps clone/fetch/push reads the matching credential through Git and
+sends an explicit Basic Authorization header, as documented for Azure DevOps PATs.
+The header is scoped to the exact HTTPS repository and passed only through the
+Git subprocess environment; it is never saved in Git, arguments, state or logs.
+This avoids relying on automatic selection among the server's authentication schemes.
 The `validate-source` Task currently enables credential-safe Git diagnostics before
 the baseline clone. Logs between `3scale Git diagnostics v1` and `End 3scale Git
 diagnostics` show file availability, helper configuration flags, credential-field
 presence, and read-only source/GitOps access results with HTTP status codes and
-authentication scheme names. Raw credentials, URLs, headers and server messages
-are never printed. Each probe uses a disposable HOME copy so rejected credentials
+authentication scheme names. An additional `explicit-basic` probe reports whether
+the same credential works with the explicit PAT header. Raw credentials, URLs,
+headers and server messages are never printed. Each probe uses a disposable HOME
+copy so rejected credentials
 cannot remove the actual Task's credential-store entries. Commands time out after
 25 seconds each. These extra reads do not enable publication or deployment.
 The chart itself can create Tenant CRs: review adoption of existing 3scale tenants

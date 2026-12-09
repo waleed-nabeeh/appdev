@@ -252,7 +252,9 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(log.count('HTTP-statuses=401 auth-challenges=basic,negotiate'), 2)
         self.assertEqual(log.count('username-present=True password-present=True'), 2)
         self.assertEqual((home / '.git-credentials').read_text(), secret)
-        self.assertEqual(sum('ls-remote' in call for call in calls), 2)
+        self.assertEqual(sum('ls-remote' in call for call in calls), 4)
+        self.assertEqual(log.count('explicit-basic remote=failed'), 2)
+        self.assertNotIn(ci.base64.b64encode(('fixture-user:' + secret).encode()).decode(), log)
 
     def test_access_debug_timeout_does_not_hide_original_clone_failure(self):
         home = self.root / 'debug-home'
@@ -320,6 +322,44 @@ class FlowTest(unittest.TestCase):
             self.flow.publish()
         self.assertEqual(self.flow.state["chartDigest"], "sha256:" + "a" * 64)
         self.assertTrue(any(c[:2] == ["helm", "push"] for c in self.calls))
+
+
+class BasicAuthTest(unittest.TestCase):
+    def test_header_is_repository_scoped_and_preserves_runtime_configuration(self):
+        url = 'https://git.example.invalid/project/_git/3scale-gitops'
+        original = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'credential.useHttpPath',
+                    'GIT_CONFIG_VALUE_0': 'true'}
+        result = ci.basic_git_env(url, {'username': 'fixture-user', 'password': 'fixture-pat'}, original)
+        self.assertEqual(original['GIT_CONFIG_COUNT'], '1')
+        self.assertEqual(result['GIT_CONFIG_COUNT'], '3')
+        self.assertEqual(result['GIT_CONFIG_VALUE_0'], 'true')
+        self.assertEqual(result['GIT_CONFIG_VALUE_1'], '')
+        self.assertEqual(result['GIT_CONFIG_KEY_2'], 'http.' + url + '.extraHeader')
+        value = result['GIT_CONFIG_VALUE_2'].removeprefix('Authorization: Basic ')
+        self.assertEqual(ci.base64.b64decode(value).decode(), 'fixture-user:fixture-pat')
+
+    def test_bad_urls_and_missing_credentials_fail_closed(self):
+        fields = {'username': 'fixture-user', 'password': 'fixture-pat'}
+        for url in ('http://git.example.invalid/repo', 'https://user:pass@git.example.invalid/repo',
+                    'https://git.example.invalid/repo?token=bad', 'https://git.example.invalid/repo\n'):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                ci.basic_git_env(url, fields, {})
+        with self.assertRaises(ValueError):
+            ci.basic_git_env('https://git.example.invalid/repo', {'username': 'fixture-user'}, {})
+
+    def test_transport_uses_existing_credentials_without_token_in_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            flow = ci.Flow({'gitopsRepository': 'https://git.example.invalid/repo'}, directory)
+            credential = subprocess.CompletedProcess([], 0, 'username=fixture-user\npassword=fixture-pat\n', '')
+            for operation in ('clone', 'fetch', 'push'):
+                with patch.dict(os.environ, {'GIT_HTTP_AUTH': 'basic'}), \
+                        patch.object(ci.subprocess, 'run', return_value=credential), \
+                        patch.object(ci, 'run', return_value='') as transport:
+                    flow.git(operation, 'origin')
+                args, kwargs = transport.call_args
+                self.assertNotIn('fixture-pat', str(args))
+                self.assertTrue(any(value.startswith('Authorization: Basic ')
+                                    for key, value in kwargs['env'].items() if key.startswith('GIT_CONFIG_VALUE_')))
 
 
 class LauncherTest(unittest.TestCase):
