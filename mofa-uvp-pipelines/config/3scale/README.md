@@ -125,7 +125,6 @@ service account), and use these inputs:
 mode: publish
 environment: preprod
 source-revision: dev
-source-commit: empty (optional exact commit override)
 ```
 
 No workspace selection is needed. The launcher binds the existing Git/registry
@@ -133,8 +132,8 @@ Secrets, requests a fresh PVC using `threeScaleCi.workspaceSize` (default 3Gi),
 and starts `application-3scale-ci` with a one-hour timeout. Mode defaults to
 `publish`: clone source once, run both test suites and the environment build,
 package/push or reuse the chart, then commit the selected environment files in
-the same run. Leave `source-commit` empty to use the selected branch; the run
-records the resolved SHA automatically and uses the same checkout throughout.
+the same run. The launcher has no source-commit input; the run resolves the
+selected branch, records its SHA automatically, and uses that checkout throughout.
 A separate validation run and manual SHA copying are not required. The launcher always sets
 `first-deployment=false` and `sync-argocd=false`.
 Follow the child name in the launcher's `pipeline-run` result/logs; launcher success

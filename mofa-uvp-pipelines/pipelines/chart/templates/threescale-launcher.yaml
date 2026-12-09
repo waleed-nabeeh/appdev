@@ -31,7 +31,6 @@ spec:
     - {name: mode, type: string, default: publish, description: "publish runs clone, validation, build, chart publication and GitOps update together; validate is an optional read-only check"}
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
-    - {name: source-commit, type: string, default: ""}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
@@ -40,13 +39,11 @@ spec:
         - {name: mode, value: $(params.mode)}
         - {name: environment, value: $(params.environment)}
         - {name: source-revision, value: $(params.source-revision)}
-        - {name: source-commit, value: $(params.source-commit)}
       taskSpec:
         params:
           - {name: mode, type: string}
           - {name: environment, type: string}
           - {name: source-revision, type: string}
-          - {name: source-commit, type: string}
         results:
           - name: pipeline-run
         steps:
@@ -56,7 +53,6 @@ spec:
               - {name: RUN_MODE, value: $(params.mode)}
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
               - {name: SOURCE_REVISION, value: $(params.source-revision)}
-              - {name: SOURCE_COMMIT, value: $(params.source-commit)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
               - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
               - {name: WORKSPACE_SIZE, value: {{ .Values.threeScaleCi.workspaceSize | quote }}}
@@ -73,7 +69,6 @@ spec:
 
               environment = os.environ['TARGET_ENVIRONMENT']
               revision = os.environ['SOURCE_REVISION']
-              commit = os.environ['SOURCE_COMMIT']
               mode = os.environ['RUN_MODE']
               if mode not in ('validate', 'publish'):
                   sys.exit('Mode must be validate or publish')
@@ -82,9 +77,7 @@ spec:
               check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
               if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
                   sys.exit('Source revision must be a valid branch')
-              if commit and not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
-                  sys.exit('Source commit must be empty or a full 40-character SHA')
-              params = {'environment': environment, 'source-revision': revision, 'source-commit': commit,
+              params = {'environment': environment, 'source-revision': revision, 'source-commit': '',
                         'mode': mode, 'first-deployment': 'false', 'sync-argocd': 'false'}
               run = {
                   'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',

@@ -440,6 +440,7 @@ class LauncherTest(unittest.TestCase):
         self.launch()
         run = self.requests[0]
         self.assertNotIn('workspaces', self.pipeline['spec'])
+        self.assertNotIn('source-commit', [p['name'] for p in self.pipeline['spec']['params']])
         self.assertEqual(run['metadata'], {'generateName': 'threescale-ci-', 'namespace': 'devops'})
         spec = run['spec']
         self.assertEqual(spec['taskRunTemplate']['serviceAccountName'], 'pipeline')
@@ -454,17 +455,17 @@ class LauncherTest(unittest.TestCase):
 
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
         for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
-                        {'SOURCE_REVISION': 'dev; echo injected'}, {'SOURCE_COMMIT': 'short'},
+                        {'SOURCE_REVISION': 'dev; echo injected'},
                         {'RUN_MODE': 'unknown'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
 
-    def test_launcher_allows_pinned_publication_but_never_sync(self):
+    def test_launcher_always_resolves_branch_without_commit_input(self):
         self.launch({'RUN_MODE': 'publish', 'SOURCE_COMMIT': 'b' * 40})
         params = {p['name']: p['value'] for p in self.requests[0]['spec']['params']}
         self.assertEqual(params['mode'], 'publish')
-        self.assertEqual(params['source-commit'], 'b' * 40)
+        self.assertEqual(params['source-commit'], '')
         self.assertEqual(params['sync-argocd'], 'false')
 
     def test_read_only_validation_remains_optional(self):
