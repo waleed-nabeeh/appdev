@@ -104,9 +104,6 @@ spec:
               - {name: HELM_CACHE_HOME, value: /tmp/helm/cache}
               - {name: HELM_CONFIG_HOME, value: /tmp/helm/config}
               - {name: HELM_DATA_HOME, value: /tmp/helm/data}
-{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
-              - {name: GIT_CREDENTIALS_FILE, value: $(workspaces.git-credentials.path)/.git-credentials}
-{{- end }}
             volumeMounts:
               - {name: configuration, mountPath: /configuration, readOnly: true}
             script: |
@@ -114,6 +111,11 @@ spec:
               set -euo pipefail
               unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
               mkdir -p "$HOME"
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+              cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+{{- end }}
               case "$FIRST_DEPLOYMENT:$SYNC_ARGOCD" in
                 true:true|true:false|false:true|false:false) ;;
                 *) echo 'Boolean parameters must be true or false' >&2; exit 1 ;;

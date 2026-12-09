@@ -199,6 +199,20 @@ class FlowTest(unittest.TestCase):
         self.assertNotIn("private-token", str(error.exception))
         self.assertNotIn("https://", str(error.exception))
 
+    def test_git_uses_home_credentials_and_repository_configuration(self):
+        home = self.root / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text(
+            '[credential]\n\thelper = store\n\tuseHttpPath = true\n'
+            '[credential "https://git.example.invalid"]\n\tusername = pipeline-test\n')
+        (home / ".git-credentials").write_text(
+            'https://pipeline-test:fixture-only@git.example.invalid/3scale-gitops\n')
+        with patch.dict(os.environ, {"HOME": str(home), "GIT_TERMINAL_PROMPT": "0"}):
+            self.assertEqual(self.flow.git("config", "--get", "credential.useHttpPath", cwd=self.source), "true")
+            self.assertEqual(self.flow.git("config", "--get", "credential.helper", cwd=self.source), "store")
+            self.assertEqual(self.flow.git("config", "--get-urlmatch", "credential.username",
+                                           "https://git.example.invalid/another-repo", cwd=self.source), "pipeline-test")
+
     def test_sync_off_never_calls_oc(self):
         self.flow.sync(False)
         self.assertFalse(any(c[0] == "oc" for c in self.calls))

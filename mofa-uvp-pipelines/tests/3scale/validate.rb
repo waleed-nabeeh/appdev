@@ -26,6 +26,13 @@ defaults = spec['params'].to_h { |p| [p['name'], p['default']] }
 check(defaults['mode'] == 'validate' && defaults['sync-argocd'] == 'false', 'Unsafe run defaults')
 check(defaults['source-revision'] == 'dev', 'Wrong source branch')
 definitions = tasks.transform_values { |task| task['taskSpec'] || index.fetch(['Task', task['taskRef']['name']])['spec'] }
+%w[validate-source update-gitops].each do |stage|
+  script = definitions.fetch(stage).fetch('steps').first.fetch('script')
+  check(script.include?('cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/') &&
+        script.include?('chmod -R go-rwx "$HOME"') &&
+        script.include?('git config --global credential.helper store'),
+        '3scale must initialize Git credentials like the application build pipelines')
+end
 tasks.each do |name, task|
   definition = definitions[name]
   inputs = task.fetch('params', []).map { |p| p['name'] }

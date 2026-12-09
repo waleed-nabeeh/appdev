@@ -48,6 +48,9 @@ No Vault initialization, namespace/tenant bootstrap or direct CR deployment is r
 Git trusts only this run's source/GitOps checkout paths across Task UIDs, not every
 directory. Failed Git operations report the subcommand and a credential-safe error
 category instead of raw output that might contain a PAT.
+Git authentication follows the application build pipelines: copy the existing Git
+Secret files into the private Task HOME, restrict their permissions, and enable
+the global `store` credential helper. Existing `.gitconfig` settings are retained.
 The chart itself can create Tenant CRs: review adoption of existing 3scale tenants
 before the first sync. `Synced/Healthy` is not a substitute for functional API testing.
 

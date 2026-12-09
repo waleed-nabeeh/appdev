@@ -88,13 +88,9 @@ class Flow:
         self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
 
     def git(self, *args, cwd=None):
-        credential = os.environ.get("GIT_CREDENTIALS_FILE", "")
-        opts = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null",
+        opts = ["-c", "core.hooksPath=/dev/null",
                 "-c", "safe.directory=", "-c", f"safe.directory={self.source}",
                 "-c", f"safe.directory={self.gitops}"]
-        if credential:
-            require(Path(credential).is_file(), "Git credential file is missing")
-            opts += ["-c", f"credential.helper=store --file={credential}"]
         return run(["git", *opts, *args], cwd=cwd or self.gitops, capture=True)
 
     def record(self):
