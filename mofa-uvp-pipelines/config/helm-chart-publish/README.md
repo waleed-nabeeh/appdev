@@ -11,18 +11,18 @@ Use a trusted branch containing reviewed and merged changes.
 
 ## Install
 
-Append this overlay to the same Helm upgrade and values used for the existing
-installation. Keep the 3scale overlay when it is already installed:
+The launcher settings are included under `foundationCi.launcher` in the existing
+`config/application-build/values.yaml`. No additional values file is needed.
+Keep the 3scale overlay when it is already installed:
 
 ```bash
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml \
-  -f config/3scale/values.yaml \
-  -f config/helm-chart-publish/values.yaml
+  -f config/3scale/values.yaml
 ```
 
-The new launcher is disabled by default; the overlay adds only its Pipeline,
-Role and RoleBinding. Existing Pipeline definitions remain unchanged.
+The base chart leaves the launcher disabled; the application-build values enable
+it. It adds only its Pipeline, Role and RoleBinding. Existing Pipeline definitions remain unchanged.
 It reuses the already published tools image to launch a run. Actual chart work
 uses the existing Git and Helm images from the Foundation CI pipeline.
 

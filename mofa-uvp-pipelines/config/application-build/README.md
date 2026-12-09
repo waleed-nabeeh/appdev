@@ -146,6 +146,17 @@ migration are not part of this pipeline chart's operations.
 
 ## Keycloak and Foundation (R2 use)
 
+For a simple manual Helm chart publication run, start
+**Pipelines → application-helm-chart-publish → Start** in `devops` using service
+account `pipeline`. Enter `source-url`, `source-revision`, `chart-path`,
+`chart-version`, and optionally `values-file`. The existing values file enables
+this launcher under `foundationCi.launcher`; no extra Helm overlay is needed.
+It automatically binds the Git/registry Secrets and a fresh workspace, then runs
+clone → validate → package → publish through the existing Foundation CI worker.
+Follow the child PipelineRun shown in its `pipeline-run` result for completion.
+There is no mode or commit input, and it performs no GitOps/Argo operations.
+See [chart publishing instructions](../helm-chart-publish/README.md).
+
 application-keycloak-build validates existing provider/JDBC inputs, builds a
 candidate image, scans/gates, publishes the final digest and signs it. It does not
 install or deploy Keycloak. Keycloak policy failures are currently advisory through

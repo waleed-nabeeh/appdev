@@ -223,6 +223,9 @@ keycloakBuild:
 
 foundationCi:
   enabled: true
+  launcher:
+    enabled: true
+    image: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/3scale-pipeline-tools:1.0.0
 
 remoteBuild:
   enabled: true
