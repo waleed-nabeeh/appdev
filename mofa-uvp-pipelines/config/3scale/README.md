@@ -95,6 +95,25 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
 oc -n devops create -f config/3scale/pipelinerun.yaml
 ```
 
+For easier manual runs, open **Pipelines → application-3scale-run → Start** in
+namespace `devops`. Select service account `pipeline` (or the configured chart
+service account), and use these inputs:
+
+```text
+environment: preprod
+source-revision: dev
+source-commit: empty (or an approved full commit SHA)
+```
+
+No workspace selection is needed. The launcher binds the existing Git/registry
+Secrets, requests a fresh PVC using `threeScaleCi.workspaceSize` (default 3Gi),
+and starts `application-3scale-ci` with a one-hour timeout. It always sets
+`mode=validate`, `first-deployment=false`, and `sync-argocd=false`.
+Follow the child name in the launcher's `pipeline-run` result/logs; launcher success
+only confirms creation, not successful validation. The child runs independently
+and is not cancelled by stopping the completed launcher. Existing PVC retention
+behavior is unchanged. The direct PipelineRun example remains available.
+
 The example validates **preprod** and performs no Git/Quay/Argo writes. Follow the
 `validate-source` logs; `publish-chart`, `update-gitops` and `argocd-sync` report no
 writes in this mode. The generated output remains in the run workspace PVC.

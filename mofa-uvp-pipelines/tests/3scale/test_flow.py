@@ -271,5 +271,65 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(any(c[:2] == ["helm", "push"] for c in self.calls))
 
 
+class LauncherTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rendered = subprocess.run(['helm', 'template', 'release-pipeline', 'pipelines/chart',
+                                   '-n', 'devops', '-f', 'config/application-build/values.yaml',
+                                   '-f', 'config/3scale/values.yaml'], cwd=ROOT,
+                                  text=True, capture_output=True, check=True)
+        documents = list(ci.yaml.safe_load_all(rendered.stdout))
+        cls.pipeline = next(d for d in documents if d and d['kind'] == 'Pipeline'
+                            and d['metadata']['name'] == 'application-3scale-run')
+        cls.step = cls.pipeline['spec']['tasks'][0]['taskSpec']['steps'][0]
+
+    def launch(self, overrides=None, fail=False):
+        self.requests = []
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = Path(directory) / 'result'
+            env = {e['name']: e['value'] for e in self.step['env']}
+            env.update(TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
+                       RUN_RESULT=str(result_path))
+            env.update(overrides or {})
+            real_run = subprocess.run
+            def command(args, **kwargs):
+                if args[0] == 'git':
+                    return real_run(args, **kwargs)
+                self.assertEqual(args, ['oc', '-n', 'devops', 'create', '-f', '-',
+                                        '-o', 'jsonpath={.metadata.name}'])
+                self.requests.append(json.loads(kwargs['input']))
+                return subprocess.CompletedProcess(args, 1 if fail else 0, 'threescale-ci-abc12', '')
+            with patch.dict(os.environ, env), patch.object(subprocess, 'run', side_effect=command):
+                exec(compile(self.step['script'], '<rendered-launcher>', 'exec'), {})
+            self.assertEqual(result_path.read_text(), 'threescale-ci-abc12')
+
+    def test_launcher_binds_fresh_workspace_and_locks_validation_mode(self):
+        self.launch({'SOURCE_COMMIT': 'a' * 40})
+        run = self.requests[0]
+        self.assertNotIn('workspaces', self.pipeline['spec'])
+        self.assertEqual(run['metadata'], {'generateName': 'threescale-ci-', 'namespace': 'devops'})
+        spec = run['spec']
+        self.assertEqual(spec['taskRunTemplate']['serviceAccountName'], 'pipeline')
+        self.assertEqual(spec['timeouts']['pipeline'], '1h0m0s')
+        params = {p['name']: p['value'] for p in spec['params']}
+        self.assertEqual(params, {'environment': 'preprod', 'source-revision': 'dev', 'source-commit': 'a' * 40,
+                                 'mode': 'validate', 'first-deployment': 'false', 'sync-argocd': 'false'})
+        workspaces = {w['name']: w for w in spec['workspaces']}
+        self.assertEqual(workspaces['source']['volumeClaimTemplate']['spec']['resources']['requests']['storage'], '3Gi')
+        for name in ('git-credentials', 'registry-auth'):
+            self.assertEqual(workspaces[name]['secret']['secretName'], name)
+
+    def test_launcher_rejects_bad_inputs_before_creating_runs(self):
+        for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
+                        {'SOURCE_REVISION': 'dev; echo injected'}, {'SOURCE_COMMIT': 'short'}):
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                self.launch(invalid)
+            self.assertEqual(self.requests, [])
+
+    def test_launcher_reports_api_failure(self):
+        with self.assertRaisesRegex(SystemExit, 'Could not create'):
+            self.launch(fail=True)
+
+
 if __name__ == "__main__":
     unittest.main()

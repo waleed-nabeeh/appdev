@@ -18,6 +18,14 @@ enabled = render('--set', 'threeScaleCi.enabled=true', '--set', 'threeScaleCi.to
 index = enabled.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 baseline.each { |key, resource| check(index[key] == resource, "Existing resource changed: #{key}") }
 check(!baseline.key?(['Pipeline', 'application-3scale-ci']), '3scale must be opt-in')
+check(!baseline.key?(['Pipeline', 'application-3scale-run']), '3scale launcher must be opt-in')
+launcher = index.fetch(['Pipeline', 'application-3scale-run'])['spec']
+check(launcher['params'].map { |p| p['name'] } == %w[environment source-revision source-commit], 'Wrong launcher inputs')
+check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
+check(index.fetch(['Role', 'threescale-launcher'])['rules'] ==
+      [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Overbroad launcher role')
+binding = index.fetch(['RoleBinding', 'threescale-launcher'])
+check(binding['subjects'] == [{'kind' => 'ServiceAccount', 'name' => 'pipeline', 'namespace' => 'devops'}], 'Wrong launcher identity')
 spec = index.fetch(['Pipeline', 'application-3scale-ci'])['spec']
 tasks = spec['tasks'].to_h { |task| [task['name'], task] }
 check(tasks.keys == %w[clone-source validate-source publish-chart update-gitops argocd-sync], 'Wrong 3scale task order')
