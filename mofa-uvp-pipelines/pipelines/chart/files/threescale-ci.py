@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 
@@ -87,11 +88,79 @@ class Flow:
         self.state_file = self.work / "threescale-state.json"
         self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
 
-    def git(self, *args, cwd=None):
+    def git_command(self, *args):
         opts = ["-c", "core.hooksPath=/dev/null",
                 "-c", "safe.directory=", "-c", f"safe.directory={self.source}",
                 "-c", f"safe.directory={self.gitops}"]
-        return run(["git", *opts, *args], cwd=cwd or self.gitops, capture=True)
+        return ["git", *opts, *args]
+
+    def git(self, *args, cwd=None):
+        return run(self.git_command(*args), cwd=cwd or self.gitops, capture=True)
+
+    def debug_git_access(self):
+        # Never print raw config, helper output, URLs, headers or Git stderr.
+        print('--- 3scale Git diagnostics v1 (read-only remote probes) ---', flush=True)
+        print(f'Git runtime UID={os.getuid()} GID={os.getgid()}', flush=True)
+        home = Path(os.environ.get('HOME', '/nonexistent'))
+        for name in ('.gitconfig', '.git-credentials'):
+            path = home / name
+            try:
+                info = path.stat()
+                print(f'HOME/{name}: present=true nonempty={info.st_size > 0} readable={os.access(path, os.R_OK)} mode={info.st_mode & 0o777:o}', flush=True)
+            except OSError:
+                print(f'HOME/{name}: unavailable', flush=True)
+        env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_ASKPASS': '/bin/false',
+               'GIT_TRACE': '0', 'GIT_TRACE_PACKET': '0', 'GIT_TRACE_CURL': '0',
+               'GIT_CURL_VERBOSE': '0', 'GIT_TRACE2': '0', 'GIT_TRACE2_EVENT': '0',
+               'GIT_TRACE2_PERF': '0'}
+
+        def execute(*args, input=None, trace=False):
+            selected_env = dict(env)
+            if trace:
+                selected_env.update(GIT_TRACE_CURL='1', GIT_TRACE_CURL_NO_DATA='1', GIT_TRACE_REDACT='1')
+            # A rejected HTTP credential can make Git erase a store entry. Probe
+            # a fresh private HOME copy each time so the actual clone is unaffected.
+            with tempfile.TemporaryDirectory(prefix='threescale-git-debug-') as directory:
+                isolated_home = Path(directory) / 'home'
+                shutil.copytree(home, isolated_home)
+                selected_env['HOME'] = str(isolated_home)
+                return subprocess.run(self.git_command(*args), cwd=self.work, input=input,
+                                      text=True, capture_output=True, env=selected_env, timeout=25)
+
+        try:
+            helpers = execute('config', '--get-all', 'credential.helper')
+            values = helpers.stdout.splitlines()
+            print(f'Credential helpers: count={len(values)} store-enabled={"store" in values}', flush=True)
+            headers = execute('config', '--get-regexp', r'^http\..*extraheader$|^http\.extraheader$')
+            print(f'HTTP extraHeader configured={headers.returncode == 0}', flush=True)
+        except (OSError, subprocess.TimeoutExpired):
+            print('Git configuration probe unavailable', flush=True)
+
+        for label, url, ref in (
+                ('source', self.config.get('sourceRepository', ''), 'HEAD'),
+                ('gitops', self.config['gitopsRepository'], 'refs/heads/' + self.config['branch'])):
+            parsed = urlsplit(url)
+            if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+                print(f'{label}: probe skipped; URL absent or unsuitable for safe diagnostics', flush=True)
+                continue
+            try:
+                setting = execute('config', '--get-urlmatch', 'credential.useHttpPath', url)
+                value = setting.stdout.strip().lower()
+                print(f'{label}: credential.useHttpPath={value if value in ("true", "false") else "unset-or-other"}', flush=True)
+                credential = execute('credential', 'fill', input='url=' + url + '\n\n')
+                fields = dict(line.split('=', 1) for line in credential.stdout.splitlines() if '=' in line)
+                print(f'{label}: credential-fill exit={credential.returncode} username-present={bool(fields.get("username"))} password-present={bool(fields.get("password"))}', flush=True)
+                probe = execute('ls-remote', '--exit-code', '--', url, ref, trace=True)
+                codes = re.findall(r'Recv header: HTTP/\S+\s+(\d{3})\b', probe.stderr, re.I)
+                methods = sorted(set(m.lower() for m in re.findall(
+                    r'Recv header: www-authenticate:\s*(Basic|Bearer|Negotiate|NTLM|Digest)\b', probe.stderr, re.I)))
+                outcome = 'readable' if probe.returncode == 0 else 'ref-missing' if probe.returncode == 2 else 'failed'
+                print(f'{label}: remote={outcome} exit={probe.returncode} HTTP-statuses={",".join(codes) or "unavailable"} auth-challenges={",".join(methods) or "unavailable"}', flush=True)
+            except subprocess.TimeoutExpired:
+                print(f'{label}: diagnostic probe timed out (25s limit per command)', flush=True)
+            except OSError:
+                print(f'{label}: diagnostic command unavailable', flush=True)
+        print('--- End 3scale Git diagnostics ---', flush=True)
 
     def record(self):
         self.state_file.write_text(json.dumps(self.state, indent=2))
@@ -108,6 +177,9 @@ class Flow:
         self.git("check-ref-format", "--branch", c["branch"], cwd=self.source)
         require(not self.gitops.exists(), "Use a fresh workspace for each run")
         print(f"Reading GitOps baseline from branch {c['branch']}", flush=True)
+        print('Git authentication setup: build-compatible HOME/store; diagnostics v1 available', flush=True)
+        if os.environ.get('GIT_ACCESS_DEBUG') == 'true':
+            self.debug_git_access()
         self.git("clone", "--depth", "1", "--branch", c["branch"], "--",
                  c["gitopsRepository"], self.gitops, cwd=self.work)
         self.state = {"mode": mode, "baselineCommit": self.git("rev-parse", "HEAD"),

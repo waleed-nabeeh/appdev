@@ -51,6 +51,14 @@ category instead of raw output that might contain a PAT.
 Git authentication follows the application build pipelines: copy the existing Git
 Secret files into the private Task HOME, restrict their permissions, and enable
 the global `store` credential helper. Existing `.gitconfig` settings are retained.
+The `validate-source` Task currently enables credential-safe Git diagnostics before
+the baseline clone. Logs between `3scale Git diagnostics v1` and `End 3scale Git
+diagnostics` show file availability, helper configuration flags, credential-field
+presence, and read-only source/GitOps access results with HTTP status codes and
+authentication scheme names. Raw credentials, URLs, headers and server messages
+are never printed. Each probe uses a disposable HOME copy so rejected credentials
+cannot remove the actual Task's credential-store entries. Commands time out after
+25 seconds each. These extra reads do not enable publication or deployment.
 The chart itself can create Tenant CRs: review adoption of existing 3scale tenants
 before the first sync. `Synced/Healthy` is not a substitute for functional API testing.
 

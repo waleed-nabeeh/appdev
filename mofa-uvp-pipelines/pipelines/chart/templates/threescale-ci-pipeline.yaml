@@ -100,6 +100,9 @@ spec:
               - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
+{{- if eq $stage "validate-source" }}
+              - {name: GIT_ACCESS_DEBUG, value: "true"}
+{{- end }}
               - {name: HOME, value: /tmp/home}
               - {name: HELM_CACHE_HOME, value: /tmp/helm/cache}
               - {name: HELM_CONFIG_HOME, value: /tmp/helm/config}
@@ -132,6 +135,7 @@ spec:
 {{- if eq $stage "validate-source" }}
               for tool in bash git python3 helm kustomize cmp; do command -v "$tool" >/dev/null; done
               python3 -c 'import yaml'
+              git --version
               helm version --short
               kustomize version
 {{- end }}

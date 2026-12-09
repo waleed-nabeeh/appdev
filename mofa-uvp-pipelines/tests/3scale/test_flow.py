@@ -1,5 +1,7 @@
 """Transport-mocked flow tests. Source-owned test suites run separately against their real tools."""
 import importlib.util
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -212,6 +214,55 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(self.flow.git("config", "--get", "credential.helper", cwd=self.source), "store")
             self.assertEqual(self.flow.git("config", "--get-urlmatch", "credential.username",
                                            "https://git.example.invalid/another-repo", cwd=self.source), "pipeline-test")
+
+    def test_access_debug_redacts_secrets_and_preserves_original_credentials(self):
+        home = self.root / 'debug-home'
+        home.mkdir()
+        secret = 'fixture-sensitive-token'
+        (home / '.git-credentials').write_text(secret)
+        self.config['sourceRepository'] = 'https://git.example.invalid/source'
+        calls = []
+        def probe(args, **kwargs):
+            calls.append(args)
+            isolated = Path(kwargs['env']['HOME'])
+            self.assertNotEqual(isolated, home)
+            self.assertEqual((isolated / '.git-credentials').read_text(), secret)
+            if 'ls-remote' in args:
+                (isolated / '.git-credentials').unlink()
+                return subprocess.CompletedProcess(args, 128, secret,
+                    'Recv header: HTTP/1.1 401 Unauthorized\n'
+                    'Recv header: WWW-Authenticate: Negotiate ' + secret + '\n'
+                    'Recv header: WWW-Authenticate: Basic realm="' + secret + '"\n'
+                    'Authorization: Basic ' + secret)
+            if 'fill' in args:
+                return subprocess.CompletedProcess(args, 0, 'username=fixture-user\npassword=' + secret, '')
+            if 'credential.helper' in args:
+                return subprocess.CompletedProcess(args, 0, 'store\n!' + secret, '')
+            if 'credential.useHttpPath' in args:
+                return subprocess.CompletedProcess(args, 0, secret, '')
+            return subprocess.CompletedProcess(args, 0, secret, secret)
+        output = io.StringIO()
+        with patch.dict(os.environ, {'HOME': str(home)}), \
+                patch.object(ci.subprocess, 'run', side_effect=probe), contextlib.redirect_stdout(output):
+            self.flow.debug_git_access()
+        log = output.getvalue()
+        self.assertNotIn(secret, log)
+        self.assertNotIn('fixture-user', log)
+        self.assertNotIn('https://', log)
+        self.assertEqual(log.count('HTTP-statuses=401 auth-challenges=basic,negotiate'), 2)
+        self.assertEqual(log.count('username-present=True password-present=True'), 2)
+        self.assertEqual((home / '.git-credentials').read_text(), secret)
+        self.assertEqual(sum('ls-remote' in call for call in calls), 2)
+
+    def test_access_debug_timeout_does_not_hide_original_clone_failure(self):
+        home = self.root / 'debug-home'
+        home.mkdir()
+        output = io.StringIO()
+        with patch.dict(os.environ, {'HOME': str(home)}), \
+                patch.object(ci.subprocess, 'run', side_effect=subprocess.TimeoutExpired('git', 25)), \
+                contextlib.redirect_stdout(output):
+            self.flow.debug_git_access()
+        self.assertIn('timed out', output.getvalue())
 
     def test_sync_off_never_calls_oc(self):
         self.flow.sync(False)
