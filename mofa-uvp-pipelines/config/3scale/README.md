@@ -122,17 +122,16 @@ namespace `devops`. Select service account `pipeline` (or the configured chart
 service account), and use these inputs:
 
 ```text
-mode: publish
 environment: preprod
 source-revision: dev
 ```
 
 No workspace selection is needed. The launcher binds the existing Git/registry
 Secrets, requests a fresh PVC using `threeScaleCi.workspaceSize` (default 3Gi),
-and starts `application-3scale-ci` with a one-hour timeout. Mode defaults to
-`publish`: clone source once, run both test suites and the environment build,
+and starts `application-3scale-ci` with a one-hour timeout. It always runs the
+full flow: clone source once, run both test suites and the environment build,
 package/push or reuse the chart, then commit the selected environment files in
-the same run. The launcher has no source-commit input; the run resolves the
+the same run. The launcher has no mode or source-commit input; the run resolves the
 selected branch, records its SHA automatically, and uses that checkout throughout.
 A separate validation run and manual SHA copying are not required. The launcher always sets
 `first-deployment=false` and `sync-argocd=false`.
@@ -142,9 +141,9 @@ and is not cancelled by stopping the completed launcher. Existing PVC retention
 behavior is unchanged. The direct PipelineRun example remains available.
 
 The example runs the full **preprod** publication flow against `ocp-preprod`.
-Validation failures block publication and GitOps updates. For an optional
-read-only check, choose `mode=validate`; chart publication and GitOps writes are
-then skipped. Generated output remains in the run workspace PVC.
+Validation failures block publication and GitOps updates. The underlying
+`application-3scale-ci` retains a read-only mode for direct diagnostic runs;
+it is not exposed by the launcher. Generated output remains in the run workspace PVC.
 Set `first-deployment: "true"` only after reviewing a genuinely absent environment;
 it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
 

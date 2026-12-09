@@ -20,8 +20,7 @@ baseline.each { |key, resource| check(index[key] == resource, "Existing resource
 check(!baseline.key?(['Pipeline', 'application-3scale-ci']), '3scale must be opt-in')
 check(!baseline.key?(['Pipeline', 'application-3scale-run']), '3scale launcher must be opt-in')
 launcher = index.fetch(['Pipeline', 'application-3scale-run'])['spec']
-check(launcher['params'].map { |p| p['name'] } == %w[mode environment source-revision], 'Launcher must not ask for a source commit')
-check(launcher['params'].find { |p| p['name'] == 'mode' }['default'] == 'publish', 'Launcher must default to the complete single-run flow')
+check(launcher['params'].map { |p| p['name'] } == %w[environment source-revision], 'Launcher must ask only for environment and source branch')
 check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
 check(index.fetch(['Role', 'threescale-launcher'])['rules'] ==
       [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Overbroad launcher role')

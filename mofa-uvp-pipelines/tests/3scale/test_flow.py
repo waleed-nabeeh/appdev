@@ -420,8 +420,7 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result_path = Path(directory) / 'result'
             env = {e['name']: e['value'] for e in self.step['env']}
-            defaults = {p['name']: p.get('default', '') for p in self.pipeline['spec']['params']}
-            env.update(RUN_MODE=defaults['mode'], TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
+            env.update(TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
                        RUN_RESULT=str(result_path))
             env.update(overrides or {})
             real_run = subprocess.run
@@ -441,6 +440,7 @@ class LauncherTest(unittest.TestCase):
         run = self.requests[0]
         self.assertNotIn('workspaces', self.pipeline['spec'])
         self.assertNotIn('source-commit', [p['name'] for p in self.pipeline['spec']['params']])
+        self.assertNotIn('mode', [p['name'] for p in self.pipeline['spec']['params']])
         self.assertEqual(run['metadata'], {'generateName': 'threescale-ci-', 'namespace': 'devops'})
         spec = run['spec']
         self.assertEqual(spec['taskRunTemplate']['serviceAccountName'], 'pipeline')
@@ -455,8 +455,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
         for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
-                        {'SOURCE_REVISION': 'dev; echo injected'},
-                        {'RUN_MODE': 'unknown'}):
+                        {'SOURCE_REVISION': 'dev; echo injected'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
@@ -468,10 +467,10 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(params['source-commit'], '')
         self.assertEqual(params['sync-argocd'], 'false')
 
-    def test_read_only_validation_remains_optional(self):
+    def test_launcher_always_runs_the_complete_flow(self):
         self.launch({'RUN_MODE': 'validate'})
         params = {p['name']: p['value'] for p in self.requests[0]['spec']['params']}
-        self.assertEqual(params['mode'], 'validate')
+        self.assertEqual(params['mode'], 'publish')
 
     def test_launcher_reports_api_failure(self):
         with self.assertRaisesRegex(SystemExit, 'Could not create'):

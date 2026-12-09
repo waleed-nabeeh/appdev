@@ -26,9 +26,8 @@ kind: Pipeline
 metadata:
   name: application-3scale-run
 spec:
-  description: Start here to validate or manually publish 3scale. Automatically binds Secrets and creates a fresh workspace. Argo synchronization is always disabled. Follow the child PipelineRun result for completion status.
+  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
   params:
-    - {name: mode, type: string, default: publish, description: "publish runs clone, validation, build, chart publication and GitOps update together; validate is an optional read-only check"}
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
   results:
@@ -36,12 +35,10 @@ spec:
   tasks:
     - name: launch
       params:
-        - {name: mode, value: $(params.mode)}
         - {name: environment, value: $(params.environment)}
         - {name: source-revision, value: $(params.source-revision)}
       taskSpec:
         params:
-          - {name: mode, type: string}
           - {name: environment, type: string}
           - {name: source-revision, type: string}
         results:
@@ -50,7 +47,6 @@ spec:
           - name: launch
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
-              - {name: RUN_MODE, value: $(params.mode)}
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
               - {name: SOURCE_REVISION, value: $(params.source-revision)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
@@ -69,16 +65,13 @@ spec:
 
               environment = os.environ['TARGET_ENVIRONMENT']
               revision = os.environ['SOURCE_REVISION']
-              mode = os.environ['RUN_MODE']
-              if mode not in ('validate', 'publish'):
-                  sys.exit('Mode must be validate or publish')
               if environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
                   sys.exit('Environment is not configured')
               check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
               if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
                   sys.exit('Source revision must be a valid branch')
               params = {'environment': environment, 'source-revision': revision, 'source-commit': '',
-                        'mode': mode, 'first-deployment': 'false', 'sync-argocd': 'false'}
+                        'mode': 'publish', 'first-deployment': 'false', 'sync-argocd': 'false'}
               run = {
                   'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
                   'metadata': {'generateName': 'threescale-ci-', 'namespace': os.environ['RUN_NAMESPACE']},
@@ -102,6 +95,6 @@ spec:
               if not re.fullmatch(r'threescale-ci-[a-z0-9-]+', name):
                   sys.exit('Unexpected PipelineRun name returned by API')
               Path(os.environ['RUN_RESULT']).write_text(name)
-              print('Started ' + mode + ' PipelineRun: ' + name)
+              print('Started 3scale PipelineRun: ' + name)
               print('Follow this child run for completion status; launcher success only confirms creation.')
 {{- end }}
