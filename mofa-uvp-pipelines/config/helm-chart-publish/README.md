@@ -13,12 +13,11 @@ Use a trusted branch containing reviewed and merged changes.
 
 The launcher settings are included under `foundationCi.launcher` in the existing
 `config/application-build/values.yaml`. No additional values file is needed.
-Keep the 3scale overlay when it is already installed:
+The same file includes the 3scale settings:
 
 ```bash
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
-  -f config/application-build/values.yaml \
-  -f config/3scale/values.yaml
+  -f config/application-build/values.yaml
 ```
 
 The base chart leaves the launcher disabled; the application-build values enable

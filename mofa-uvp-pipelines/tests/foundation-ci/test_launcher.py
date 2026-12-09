@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def render(enabled):
     args = ['helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops',
-            '-f', 'config/application-build/values.yaml', '-f', 'config/3scale/values.yaml']
+            '-f', 'config/application-build/values.yaml']
     if not enabled:
         args += ['--set', 'foundationCi.launcher.enabled=false']
     result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)

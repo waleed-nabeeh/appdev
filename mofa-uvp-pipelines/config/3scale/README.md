@@ -14,7 +14,7 @@ only from trusted source; do not expose this publishing pipeline to untrusted PR
 | Preprod trial generated configuration | 3scale-gitops | ocp-preprod / envs/preprod |
 
 The supplied dev and preprod checkouts confirm `envs/dev` and `envs/preprod`.
-The customer overlay targets the isolated `ocp-preprod` trial branch. Create it
+The customer values file targets the isolated `ocp-preprod` trial branch. Create it
 from the existing `preprod` branch, preserving its full baseline, before running.
 Do not point an Argo Application at the trial branch during this test.
 The downloaded preprod export has an outer `3scale-gitops/` folder; the repository
@@ -86,7 +86,7 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
   `3scale-pipeline-tools` project; image build files are not part of this chart package.
   Supply an approved CLI/base image and mirror dependencies for restricted networks.
   No package installation, sudo or public downloads occur inside Tasks.
-- `config/3scale/values.yaml` references the separately published internal tools
+- `config/application-build/values.yaml` references the separately published internal tools
   image `3scale-pipeline-tools:1.0.0`; prefer pinning its registry digest once recorded.
   The base chart leaves the image empty: the existing Helm image alone cannot execute the Python checks.
 - Replace source `CHANGE-ME` and unconfirmed endpoints; fix test hosts still targeting dev.
@@ -105,15 +105,15 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
 
 ## Install and validate
 
-Set the tools image in `config/3scale/values.yaml`. The current overlay explicitly
+Set the tools image in `config/application-build/values.yaml`. This shared file explicitly
 disables Argo integration and its RBAC, and selects GitOps branch `ocp-preprod`.
 Publishing in this configuration does not require an Application file.
 Keep the same Helm release/namespace:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml -f config/3scale/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
-  -f config/application-build/values.yaml -f config/3scale/values.yaml
+  -f config/application-build/values.yaml
 oc -n devops create -f config/3scale/pipelinerun.yaml
 ```
 

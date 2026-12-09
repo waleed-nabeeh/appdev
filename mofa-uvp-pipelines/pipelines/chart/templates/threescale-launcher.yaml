@@ -52,7 +52,7 @@ spec:
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
               - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
               - {name: WORKSPACE_SIZE, value: {{ .Values.threeScaleCi.workspaceSize | quote }}}
-              - {name: ALLOWED_ENVIRONMENTS, value: {{ keys .Values.threeScaleCi.environments | toJson | quote }}}
+              - {name: ALLOWED_ENVIRONMENTS, value: {{ keys .Values.threeScaleCi.environments | sortAlpha | toJson | quote }}}
               - {name: RUN_RESULT, value: $(results.pipeline-run.path)}
             script: |
               #!/usr/bin/env python3

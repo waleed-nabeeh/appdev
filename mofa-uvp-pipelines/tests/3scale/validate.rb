@@ -13,7 +13,7 @@ def render(*flags)
   check(status.success?, err)
   YAML.load_stream(out).compact
 end
-baseline = render.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
+baseline = render('--set', 'threeScaleCi.enabled=false').to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 enabled = render('--set', 'threeScaleCi.enabled=true', '--set', 'threeScaleCi.toolsImage=example.invalid/tools:test')
 index = enabled.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 baseline.each { |key, resource| check(index[key] == resource, "Existing resource changed: #{key}") }
@@ -57,11 +57,12 @@ spec.to_json.scan(/\$\(tasks\.([^.]+)\.results\.([^)]+)\)/).each do |producer, r
 end
 config = YAML.safe_load(index.fetch(['ConfigMap', 'threescale-ci-config'])['data']['config.yaml'])
 %w[dev test preprod].each do |environment|
-  check(config['environments'][environment]['branch'] == environment, 'Wrong environment branch')
+  expected = environment == 'preprod' ? 'ocp-preprod' : environment
+  check(config['environments'][environment]['branch'] == expected, 'Wrong environment branch')
 end
 check(!config['environments'].key?('prod'), 'Trial must not publish PROD')
 check(!index.key?(['Role', 'mofa-3scale-pipeline-sync']), 'Argo RBAC must be opt-in')
-trial = render('-f', 'config/3scale/values.yaml')
+trial = render
 trial_config = YAML.safe_load(trial.find { |d| d['kind'] == 'ConfigMap' && d['metadata']['name'] == 'threescale-ci-config' }['data']['config.yaml'])
 check(trial_config.dig('argocd', 'enabled') == false, 'Argo integration must be disabled in trial')
 check(trial_config.dig('environments', 'preprod', 'branch') == 'ocp-preprod', 'Wrong isolated trial branch')

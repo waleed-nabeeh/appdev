@@ -15,7 +15,10 @@ Install Helm chart `pipelines/chart` as release `release-pipeline` in namespace
 | Version records | uvisa-versioning | master | environments/preprod/ |
 
 All repository URLs are set in values.yaml. The chart enables 17 backend services,
-3 frontend portals, their launchers/fanouts/promotions, Keycloak and Foundation CI.
+3 frontend portals, their launchers/fanouts/promotions, Keycloak, Foundation CI,
+generic Helm chart publication, and the 3scale pipeline/launcher. All customer
+installation settings are in this directory's `values.yaml`; no separate 3scale
+or chart-publishing values overlay is needed.
 Image build/push runs on the configured DMZ VM; scan, gate, sign and GitOps work
 remain in OpenShift. Both build arguments remain dev. Tests are disabled in the
 current customer configuration; changing source branch does not change build args.

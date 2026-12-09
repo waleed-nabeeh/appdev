@@ -227,6 +227,23 @@ foundationCi:
     enabled: true
     image: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/3scale-pipeline-tools:1.0.0
 
+threeScaleCi:
+  enabled: true
+  toolsImage: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/3scale-pipeline-tools:1.0.0
+  argocd:
+    enabled: false
+  argocdRbac:
+    enabled: false
+  environments:
+    dev:
+      applicationFile: ""
+    test:
+      applicationFile: ""
+    preprod:
+      # Create this isolated trial branch from preprod before running.
+      branch: ocp-preprod
+      applicationFile: ""
+
 remoteBuild:
   enabled: true
   # Shared VM build slots across backend/frontend runs.
