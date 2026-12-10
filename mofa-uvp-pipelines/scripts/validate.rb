@@ -12,6 +12,8 @@ checks = [
   %w[ruby tests/keycloak-build/validate.rb],
   %w[ruby tests/foundation-ci/validate.rb],
   %w[ruby tests/3scale/validate.rb],
+  %w[ruby tests/release/validate.rb],
+  [ENV.fetch('PYTHON', 'python3'), 'tests/release/test_prepare.py'],
   [ENV.fetch('PYTHON', 'python3'), 'tests/3scale/test_flow.py'],
   [ENV.fetch('PYTHON', 'python3'), '-m', 'unittest', 'discover', '-s', 'tests/foundation-ci', '-p', 'test_*.py'],
 ]

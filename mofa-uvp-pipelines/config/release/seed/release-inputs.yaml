@@ -1,34 +1,10 @@
-# Initial input draft for UnifiedVisa-Releases/ocp.
-# Complete the empty release/artifact fields from approved records before use.
-# This file does not itself approve a release or execute any pipeline.
+# Initial trial inputs for UnifiedVisa-Releases/ocp.
+# The preparation pipeline captures exact artifacts and commits automatically.
 release:
   type: normal
-  baseVersion: ""
+  initialBaseline: true
   databaseDependency: false
 
 changes:
   - type: application-foundation
     component: 3scale
-    # Chart publication is a separate Foundation CI action, before release preparation.
-    chartVersion: ""
-    chartDigest: ""
-    registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
-    chart: threescale-crs
-    source:
-      repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/unifiedVisa3scaleSource
-      branch: dev
-      commit: ""
-    configuration:
-      repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/3scale-gitops
-      branch: ocp-preprod
-      directory: envs/preprod
-      commit: ""
-
-# Branch mappings must be confirmed before selecting BE/FE release components.
-applicationSources:
-  backend:
-    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
-    testBranch: ""
-  frontend:
-    repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
-    testBranch: ""

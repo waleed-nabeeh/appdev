@@ -262,3 +262,6 @@ remoteBuild:
 foundationVersioning:
   enabled: true
   directory: foundation
+
+releasePreparation:
+  enabled: true

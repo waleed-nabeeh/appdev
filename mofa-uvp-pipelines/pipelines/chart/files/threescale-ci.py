@@ -215,9 +215,10 @@ class Flow:
         return module.artifact(self.config['registry'], 'threescale-crs', version, digest,
                                self.config['sourceRepository'], commit)
 
-    def configuration_record(self, module, artifact, directory):
+    def configuration_record(self, module, artifact, directory, source_commit=None):
         return {'schemaVersion': 1, 'status': 'gitops-updated', 'artifact': {k: artifact[k] for k in ('chart', 'registry', 'version', 'digest')},
-                'files': module.files(directory),
+                'files': module.files(directory), 'sourceRepository': self.config['sourceRepository'],
+                'sourceCommit': source_commit or self.state['sourceCommit'],
                 'target': {k: self.config[k] for k in ('gitopsRepository', 'branch', 'valuesDirectory')}}
 
     def record_chart(self):
@@ -230,7 +231,7 @@ class Flow:
             old_artifact = self.artifact(module, legacy['version'], legacy['digest'], legacy['sourceCommit'])
             records[module.chart_key(old_artifact)] = old_artifact
             records[module.configuration_key(self.config, self.state['baselineCommit'])] = self.configuration_record(
-                module, old_artifact, relative(self.gitops, self.config['valuesDirectory']))
+                module, old_artifact, relative(self.gitops, self.config['valuesDirectory']), legacy['sourceCommit'])
         if records:
             catalog.write(records)
         artifact = self.artifact(module, self.state['chartVersion'], self.state['chartDigest'], self.state['sourceCommit'])
@@ -311,6 +312,7 @@ class Flow:
                     self.state['legacyBaseline'] = load(metadata)
                 release = central['artifact']
                 self.state['baselineArtifact'] = release
+                self.state['baselineSourceCommit'] = central.get('sourceCommit')
                 require(release['chart'] == 'threescale-crs' and release['registry'] == c['registry'],
                         'Recorded baseline chart differs from configuration')
                 baseline_chart = self.pull_verified(release['version'], release['digest'], 'baseline-chart')
@@ -318,6 +320,7 @@ class Flow:
                 release = load(metadata)
                 self.state["legacyBaseline"] = release
                 self.state["baselineArtifact"] = release
+                self.state["baselineSourceCommit"] = release.get("sourceCommit")
                 require(release["chart"] == "threescale-crs" and release["registry"] == c["registry"],
                         "Baseline chart registry/name differs from configured registry")
                 baseline_chart = self.pull_verified(release["version"], release["digest"], "baseline-chart")
@@ -465,7 +468,8 @@ class Flow:
         previous = self.state.get('baselineArtifact', {})
         chart_changed = self.catalog_enabled() and (previous.get('version'), previous.get('digest')) != (
             self.state['chartVersion'], self.state['chartDigest'])
-        if self.git("diff", "--cached", "--name-only") or chart_changed:
+        provenance_changed = self.catalog_enabled() and self.state.get('baselineSourceCommit') != self.state['sourceCommit']
+        if self.git("diff", "--cached", "--name-only") or chart_changed or provenance_changed:
             self.git("-c", "user.name=MOFA Pipeline", "-c", "user.email=pipelines@mofa.gov.sa", "commit",
                      "--allow-empty", "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
             # No force/rebase: a competing publication must re-run deletion gates.

@@ -13,7 +13,7 @@ def render(*flags)
   check(status.success?, err)
   YAML.load_stream(out).compact
 end
-baseline = render('--set', 'threeScaleCi.enabled=false').to_h { |d| [[d['kind'], d['metadata']['name']], d] }
+baseline = render('--set', 'threeScaleCi.enabled=false', '--set', 'releasePreparation.enabled=false').to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 enabled = render('--set', 'threeScaleCi.enabled=true', '--set', 'threeScaleCi.toolsImage=example.invalid/tools:test')
 index = enabled.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 baseline.each { |key, resource| check(index[key] == resource, "Existing resource changed: #{key}") }

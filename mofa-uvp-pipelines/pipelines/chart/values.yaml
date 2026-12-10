@@ -251,3 +251,13 @@ remoteBuild:
 foundationVersioning:
   enabled: false
   directory: foundation
+
+# Initial 3scale Foundation release proposal only; no approval or deployment.
+releasePreparation:
+  enabled: false
+  repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases
+  revision: ocp
+  inputsFile: release-inputs.yaml
+  environment: preprod
+  apiVersion: "6.0"
+  reviewers: []

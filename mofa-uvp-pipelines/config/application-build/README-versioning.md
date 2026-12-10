@@ -177,3 +177,10 @@ References: [Red Hat task and pipeline documentation](https://docs.redhat.com/en
 [Git non-fast-forward protection](https://git-scm.com/docs/git-push#_note_about_fast_forwards).
 The customer Operator version has not been freshly inspected; these changes retain
 existing `tekton.dev/v1` inline Tasks and standard `retries` fields.
+
+The next initial-release increment adds configuration `sourceRepository` and
+`sourceCommit` to Foundation snapshots, separately from the original chart provenance.
+A refresh with the updated 3scale pipeline may create an empty GitOps commit for
+unchanged generated files so that older snapshots remain immutable. Initial product
+candidate reservations use the separate `releases/` root, leaving both application
+counters and the `foundation/` catalog intact. See [release preparation](../release/README.md).

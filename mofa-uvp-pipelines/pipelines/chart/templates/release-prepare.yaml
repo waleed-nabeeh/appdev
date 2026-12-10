@@ -1,0 +1,98 @@
+{{- if .Values.releasePreparation.enabled }}
+{{- if not .Values.foundationVersioning.enabled }}
+{{- fail "releasePreparation requires foundationVersioning.enabled" }}
+{{- end }}
+{{- $environment := .Values.releasePreparation.environment }}
+{{- $environmentConfig := index .Values.threeScaleCi.environments $environment | default dict }}
+{{- if or (not .Values.threeScaleCi.enabled) (not $environmentConfig) }}
+{{- fail "releasePreparation requires an enabled/configured 3scale environment" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: release-prepare-config
+data:
+  release_prepare.py: |
+{{ .Files.Get "files/release_prepare.py" | indent 4 }}
+  foundation_versioning.py: |
+{{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
+  release-inputs.yaml: |
+    release:
+      type: normal
+      initialBaseline: true
+      databaseDependency: false
+    changes:
+      - type: application-foundation
+        component: 3scale
+  config.yaml: |
+    repository: {{ .Values.releasePreparation.repository | quote }}
+    revision: {{ .Values.releasePreparation.revision | quote }}
+    inputsFile: {{ .Values.releasePreparation.inputsFile | quote }}
+    apiVersion: {{ .Values.releasePreparation.apiVersion | quote }}
+    reviewers: {{ .Values.releasePreparation.reviewers | toJson }}
+    foundationVersioning:
+      repository: {{ .Values.versioning.repository | quote }}
+      revision: {{ .Values.versioning.revision | quote }}
+      directory: {{ .Values.foundationVersioning.directory | quote }}
+    threeScale:
+      sourceRepository: {{ .Values.threeScaleCi.sourceRepository | quote }}
+      sourceRevision: {{ .Values.threeScaleCi.sourceRevision | quote }}
+      registry: {{ .Values.threeScaleCi.registry | quote }}
+      gitopsRepository: {{ .Values.threeScaleCi.gitopsRepository | quote }}
+      branch: {{ $environmentConfig.branch | quote }}
+      valuesDirectory: {{ $environmentConfig.valuesDirectory | quote }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-prepare
+spec:
+  description: Prepare the initial 3scale Foundation release.yaml and Azure approval PR in UnifiedVisa-Releases/ocp. No builds, self-approval, merge, GitOps update or deployment.
+  params:
+    - name: base-version
+      type: string
+      description: Agreed product X.Y.Z; the pipeline reserves the next X.Y.Z-rc.N in versioning. No manual source SHA.
+  results:
+{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+    - {name: {{ $name }}, value: $(tasks.prepare-release.results.{{ $name }})}
+{{- end }}
+  tasks:
+    - name: prepare-release
+      retries: 2
+      params:
+        - {name: base-version, value: $(params.base-version)}
+      taskSpec:
+        params:
+          - {name: base-version, type: string}
+        results:
+{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+          - name: {{ $name }}
+{{- end }}
+        volumes:
+          - name: configuration
+            configMap: {name: release-prepare-config}
+          - name: git-credentials
+            secret: {secretName: git-credentials}
+        steps:
+          - name: prepare
+            image: {{ required "threeScaleCi.toolsImage is required for release preparation" .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RESULTS_DIRECTORY, value: /tekton/results}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+              - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              cp -R /credentials/git/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+              python3 /configuration/release_prepare.py
+{{- end }}
