@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
+    '-f', 'config/application-build/values.yaml', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -38,7 +38,7 @@ puts 'PASS: opt-in release preparation, existing-resource parity, single input, 
 
 def candidate_render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', "releaseCandidate.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseCandidate.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -64,7 +64,7 @@ puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and e
 
 lifecycle_docs = lambda do |enabled|
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', "releaseLifecycle.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseLifecycle.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -82,3 +82,16 @@ check(execution_role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelinerun
 config = YAML.safe_load(current.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
 check(config.dig('foundationVersioning','revision') == 'master', 'Keep existing versioning master branch')
 puts 'PASS: approval-first preparation, PR-only execution input, narrow RBAC and preserved master branch'
+
+output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
+  '-f', 'config/application-build/values.yaml')
+check(status.success?, error)
+combined = YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
+check(combined.fetch(['Pipeline','application-release-prepare'])['spec'] ==
+      combined.fetch(['Pipeline','application-release-candidate'])['spec'], 'One Prepare must reuse the proven complete combined flow')
+seed = YAML.safe_load(File.read('config/release/seed/release-inputs.yaml'))
+check(seed.dig('components','backend') == {'enabled'=>true,'services'=>['acl-service']} &&
+      seed.dig('components','frontend') == {'enabled'=>true,'services'=>['admin-portal']} &&
+      seed.dig('components','foundation') == {'enabled'=>true,'components'=>['3scale']}, 'Wrong three-component trial selection')
+check(combined.fetch(['Pipeline','application-release-prepare'])['spec']['params'].map { |p| p['name'] } == ['base-version'], 'Do not require an Execute PR number or source SHA for this trial')
+puts 'PASS: single Prepare reuses complete combined flow with one ACL, one frontend and 3scale inputs'

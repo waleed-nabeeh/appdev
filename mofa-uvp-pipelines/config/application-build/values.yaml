@@ -265,11 +265,13 @@ foundationVersioning:
 
 releasePreparation:
   enabled: true
+  # Current combined test: one Prepare starts selected BE/FE/3scale and creates the PR.
+  runSelectedPipelines: true
 
 # One trial run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
 releaseCandidate:
   enabled: true
 
-# Preferred R2 flow: prepare -> review/merge PR -> execute by PR number.
+# Keep approval-first execution installed for later; the current combined test needs no Execute run.
 releaseLifecycle:
   enabled: true

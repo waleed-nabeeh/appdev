@@ -91,6 +91,12 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: application-release-prepare
+{{- if .Values.releasePreparation.runSelectedPipelines }}
+{{- if not .Values.releaseCandidate.enabled }}
+{{- fail "releasePreparation.runSelectedPipelines requires releaseCandidate.enabled" }}
+{{- end }}
+{{ include "release.candidateEntrySpec" . }}
+{{- else }}
 spec:
   description: Prepare an initial release manifest and approval PR in UnifiedVisa-Releases/ocp. With releaseLifecycle enabled, plan all selected BE/FE/Foundation components without building or deploying.
   params:
@@ -141,4 +147,5 @@ spec:
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
               python3 /configuration/{{ ternary "release_lifecycle.py" "release_prepare.py" .Values.releaseLifecycle.enabled }}
+{{- end }}
 {{- end }}

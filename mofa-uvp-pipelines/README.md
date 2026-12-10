@@ -32,17 +32,17 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-keycloak-build | Build, scan and sign the custom Keycloak image |
 | application-foundation-ci | Validate, package and publish a selected Foundation Helm chart |
 | application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
-| application-release-prepare | Plan selected BE/FE/Foundation sources and propose one approval manifest |
+| application-release-prepare | Start the selected BE/FE/3scale combined test and propose one approval manifest |
 | application-release-candidate | Start selected BE, FE and 3scale work together from ocp inputs, then one approval PR |
 | application-release-candidate-workflow | Timed artifact-first trial worker; follow its results for the combined PR |
 | application-release-execute | Start approved release execution using the merged PR number |
 | application-release-execute-workflow | Verify approval, build approved application revisions and record preprod GitOps evidence |
 
-For the preferred initial R2 flow, edit `UnifiedVisa-Releases/ocp/release-inputs.yaml`,
-start `application-release-prepare` with the product base-version, review/merge its PR,
-then start `application-release-execute` with the PR number. Versioning stays on master.
-See [policies, permissions and run instructions](config/release/README.md). Argo sync is
-disabled and this records preprod GitOps outcome, not a production deployment.
+For the current combined test, commit `release-inputs.yaml` to `UnifiedVisa-Releases/ocp`
+with acl-service, admin-portal and 3scale enabled. Start `application-release-prepare`
+with base-version 1.0.0 and follow its child worker through the three selected flows
+and one final approval PR. No Execute run is needed for this artifact-first test.
+Versioning stays on master; Argo sync stays disabled. See [the exact inputs and run guide](config/release/README.md).
 
 The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
 result identifies the child fanout run; follow that run for the actual build result.

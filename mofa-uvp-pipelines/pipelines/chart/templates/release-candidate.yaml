@@ -1,33 +1,4 @@
-{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: release-candidate
-rules:
-  - apiGroups: [tekton.dev]
-    resources: [pipelineruns]
-    verbs: [get, create]
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [get, create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: release-candidate
-subjects:
-  - kind: ServiceAccount
-    name: {{ .Values.serviceAccount.name }}
-    namespace: {{ .Release.Namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: release-candidate
----
-apiVersion: tekton.dev/v1
-kind: Pipeline
-metadata:
-  name: application-release-candidate
+{{- define "release.candidateEntrySpec" }}
 spec:
   description: Start the combined initial trial from UnifiedVisa-Releases/ocp selections. Launches a timed worker; follow that child through builds and one approval PR.
   params:
@@ -83,6 +54,38 @@ spec:
                   raise SystemExit('Existing worker differs from requested inputs')
               pathlib.Path(os.environ['RESULT']).write_text(name)
               print('Started/reused worker: ' + name + '. Follow this child through all builds and approval PR creation.')
+{{- end }}
+{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release-candidate
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-candidate
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: release-candidate
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-candidate
+{{ include "release.candidateEntrySpec" . }}
 ---
 apiVersion: tekton.dev/v1
 kind: Pipeline

@@ -255,6 +255,7 @@ foundationVersioning:
 # Initial 3scale Foundation release proposal only; no approval or deployment.
 releasePreparation:
   enabled: false
+  runSelectedPipelines: false
   repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases
   revision: ocp
   inputsFile: release-inputs.yaml

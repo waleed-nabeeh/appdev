@@ -1,4 +1,51 @@
-# Initial R2 release: prepare, approve, execute
+# Current test: one Prepare for ACL, frontend and 3scale
+
+The current shared values set releasePreparation.runSelectedPipelines=true. Start
+**application-release-prepare** once; it launches the existing timed combined worker,
+which runs selected BE/FE/3scale work together, waits for their real results, then
+creates one combined approval PR. **No application-release-execute run is needed.**
+
+Console input: **base-version: 1.0.0** for the current initial product series. Existing
+RC counters are respected; this does not reset them to rc.1. Component selection is
+read from **UnifiedVisa-Releases/ocp/release-inputs.yaml**, using the supplied
+[exact test input](seed/release-inputs.yaml): backend acl-service, frontend admin-portal,
+Foundation 3scale, all enabled. No manual source SHA, image tag/digest or mode is entered.
+
+After pulling appdev/develop and applying Helm with the same application-build values,
+commit that input file to ocp from the bastion (existing clean checkout on ocp):
+
+```bash
+cd ~/UnifiedVisa-Releases
+git pull --ff-only origin ocp
+cp ~/appdev/mofa-uvp-pipelines/config/release/seed/release-inputs.yaml release-inputs.yaml
+git diff -- release-inputs.yaml
+git add release-inputs.yaml
+git commit -m "Test ACL admin portal and 3scale in one Prepare"
+git push origin ocp
+```
+
+If it is already identical, no new commit is necessary. In the console, start Prepare
+with base-version=1.0.0 and open its **pipeline-run** result. Follow that child worker
+through actual backend/frontend fanout completion, 3scale validation/publication,
+GitOps updates, versioning records and final **pull-request-url**. Launcher success
+alone only confirms worker creation. A failed selected run blocks the combined PR;
+inspect the printed child run names. Do not edit ocp during the test.
+
+This is the explicitly requested artifact-first combined test. It retains existing
+BE/FE GitOps writes to argocd/pre-production and 3scale writes to ocp-preprod before
+creating the final PR. Argo synchronization remains disabled. Current test/scan/sign
+settings are reused: application unit tests remain disabled in the current build
+values, and Black Duck analysis remains unavailable pending the correct license.
+The 3scale source-owned test/build checks run as before. This is not a claim that all
+production quality gates or live deployment health have passed.
+
+The existing artifact-first entry and approval-first execution pipelines remain
+installed. They do not need to be started for this test. The approval-first route below
+is available later by setting runSelectedPipelines=false with releaseLifecycle enabled.
+
+---
+
+# Approval-first route — retained for later
 
 The preferred entry is **application-release-prepare**, followed after Azure PR approval
 and merge by **application-release-execute**. Both use the existing shared Helm values.

@@ -1,3 +1,16 @@
+# Current one-Prepare test input
+
+This release-inputs.yaml selects acl-service, admin-portal and 3scale. Commit it to
+UnifiedVisa-Releases/ocp, then start application-release-prepare with base-version
+1.0.0. Follow its child worker through real builds/validation, GitOps records and one
+combined PR. No Execute run, manual SHA, artifact digest or mode is needed.
+
+The current Prepare runs the existing artifact-first coordinator. Current build gates
+are retained, including the temporarily disabled application unit tests; 3scale tests
+remain enabled. Black Duck analysis is still blocked by its license. Argo stays off.
+
+---
+
 # Release inputs — ocp
 
 Edit release-inputs.yaml on UnifiedVisa-Releases/ocp. Enable backend, frontend and/or
