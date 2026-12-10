@@ -96,9 +96,16 @@ class Azure:
         return pr['pullRequestId']
 
 
-def read_yaml(path):
+def read_yaml(path, *, projected_root=None, label='Release input/record'):
+    if projected_root is not None:
+        # Kubelet projects ConfigMap keys through ..data symlinks. Only this trusted
+        # mount may follow them, and the final target must remain inside the mount.
+        root = projected_root.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+        require(resolved.is_relative_to(root), 'Mounted release configuration escapes its volume')
+        path = resolved
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024,
-            'Release input/record is missing, unsafe or exceeds 1 MiB')
+            label + ' is missing, unsafe or exceeds 1 MiB')
     value = yaml.safe_load(path.read_text())
     require(isinstance(value, dict), 'Expected a YAML mapping')
     return value
@@ -136,13 +143,13 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None):
         with tempfile.TemporaryDirectory(prefix='release-gitops-') as checkout:
             checkout = gitops.checkout(Path(checkout))
             gitops_commit = gitops.git(checkout, 'rev-parse', 'HEAD').stdout.strip()
-            snapshot = read_yaml(foundation.path(repo, configuration_key(c, gitops_commit)))
+            snapshot = read_yaml(foundation.path(repo, configuration_key(c, gitops_commit)), label='3scale configuration record')
             require(snapshot.get('status') == 'gitops-updated', 'Configuration publication has not completed')
             require(snapshot.get('target') == {k: c[k] for k in ('gitopsRepository', 'branch', 'valuesDirectory')}, 'Recorded GitOps target differs')
             require(snapshot.get('files') == files(safe_path(checkout, c['valuesDirectory'])), 'Generated GitOps files differ from the recorded configuration')
         reference = snapshot['artifact']
         require(reference['chart'] == 'threescale-crs' and reference['registry'] == c['registry'], 'Unexpected 3scale chart identity')
-        published = read_yaml(foundation.path(repo, chart_key(reference)))
+        published = read_yaml(foundation.path(repo, chart_key(reference)), label='Published chart record')
         artifact(reference['registry'], reference['chart'], reference['version'], reference['digest'],
                  published['sourceRepository'], published['sourceCommit'])
         require(all(published[k] == reference[k] for k in ('chart', 'registry', 'version', 'digest')), 'Chart and configuration records differ')
@@ -226,7 +233,7 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
 
 if __name__ == '__main__':
     try:
-        configuration = read_yaml(Path('/configuration/config.yaml'))
+        configuration = read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'), label='Mounted release configuration')
         result = prepare(configuration, os.environ.get('BASE_VERSION', ''), os.environ['RUN_ID'])
         for name, value in result.items():
             (Path(os.environ['RESULTS_DIRECTORY']) / name).write_text(value)

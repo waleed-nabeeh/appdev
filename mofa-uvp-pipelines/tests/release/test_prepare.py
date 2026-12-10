@@ -233,5 +233,38 @@ class AzureTest(unittest.TestCase):
                 rp.safe_path(root, 'linked/escape')
 
 
+class ProjectedConfigTest(unittest.TestCase):
+    def test_kubernetes_configmap_symlinks_are_accepted_only_in_trusted_mount(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mount = Path(directory)
+            data = mount / '..2026_12_10'
+            data.mkdir()
+            (data / 'config.yaml').write_text('revision: ocp\n')
+            (mount / '..data').symlink_to(data.name)
+            key = mount / 'config.yaml'
+            key.symlink_to('..data/config.yaml')
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                rp.read_yaml(key)  # Repository files retain the original restriction.
+            self.assertEqual(rp.read_yaml(key, projected_root=mount), {'revision': 'ocp'})
+
+    def test_projected_config_cannot_escape_mount(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mount = root / 'mount'
+            mount.mkdir()
+            (root / 'outside.yaml').write_text('revision: wrong\n')
+            (mount / 'config.yaml').symlink_to('../outside.yaml')
+            with self.assertRaisesRegex(ValueError, 'escapes'):
+                rp.read_yaml(mount / 'config.yaml', projected_root=mount)
+
+    def test_size_limit_applies_to_projected_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'target.yaml').write_text('x' * (1024 * 1024 + 1))
+            (root / 'config.yaml').symlink_to('target.yaml')
+            with self.assertRaisesRegex(ValueError, 'exceeds'):
+                rp.read_yaml(root / 'config.yaml', projected_root=root)
+
+
 if __name__ == '__main__':
     unittest.main()
