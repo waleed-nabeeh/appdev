@@ -1,0 +1,207 @@
+"""Approval-first initial release planning and GitOps-only preprod execution."""
+import copy
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import yaml
+
+import release_prepare as rp
+import release_candidate as rc
+from foundation_versioning import fingerprint, require, files
+
+
+def plan(config, inputs, commit, input_hash, scripts):
+    selected = rc.validate_selection(config, inputs)
+    if selected['foundation']:
+        foundation = {'release': inputs['release'], 'changes': [{'type': 'application-foundation', 'component': '3scale'}]}
+        manifest = rp.collect(config, foundation, commit, input_hash, scripts)
+    else:
+        manifest = {'schemaVersion': 1, 'release': {'type': 'normal', 'initialBaseline': True,
+                    'databaseDependency': inputs['release'].get('databaseDependency', False) or bool(scripts), 'databaseScripts': scripts},
+                    'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': commit,
+                               'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
+    manifest['release']['workflow'] = 'approval-first'
+    manifest['evidence']['versioningRevision'] = config['foundationVersioning']['revision']
+    for scope in ('backend', 'frontend'):
+        if not selected[scope]:
+            continue
+        settings = config['applications'][scope]
+        source = rp.transport(settings['sourceRepository'], settings['sourceRevision'])
+        with tempfile.TemporaryDirectory(prefix='release-plan-') as directory:
+            head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,
+                              'refs/heads/' + settings['sourceRevision']).stdout.split()
+        require(len(head) == 2 and re.fullmatch(r'[0-9a-f]{40}', head[0]), 'Cannot capture application source')
+        for name in selected[scope]:
+            manifest['changes'].append({'type': 'application', 'scope': scope, 'component': name,
+                'source': {'repository': settings['sourceRepository'], 'branch': settings['sourceRevision'], 'commit': head[0]},
+                'buildEnvironment': settings['env'], 'imageRepository': settings['imageRepository'],
+                'configuration': copy.deepcopy(settings['gitops'])})
+    return manifest
+
+
+def validate_approval(pr, config, pr_id, evaluations):
+    require(str(pr.get('pullRequestId')) == str(pr_id) and pr.get('repository', {}).get('remoteUrl') == config['repository'] and
+            pr.get('targetRefName') == 'refs/heads/' + config['revision'] and not pr.get('forkSource') and not pr.get('isDraft'),
+            'Release approval PR identity differs')
+    require(pr.get('status') == 'completed' and pr.get('mergeStatus') == 'succeeded' and
+            not pr.get('completionOptions', {}).get('bypassPolicy', False), 'Release PR must be merged successfully without policy bypass')
+    match = re.fullmatch(r'refs/heads/release/proposals/([a-zA-Z0-9-]{1,100})', pr.get('sourceRefName', ''))
+    require(match is not None, 'PR is not a generated release proposal')
+    require(all(re.fullmatch(r'[0-9a-f]{40}', pr.get(k, {}).get('commitId', '')) for k in ('lastMergeSourceCommit', 'lastMergeCommit')),
+            'Azure omitted exact approved/merged commits')
+    reviewers = pr.get('reviewers', [])
+    creator = pr.get('createdBy', {}).get('id')
+    require(creator and any(r.get('id') != creator and r.get('vote', 0) >= 10 for r in reviewers), 'An independent approving reviewer is required')
+    require(not any(r.get('vote', 0) < 0 or (r.get('isRequired') and r.get('vote', 0) < 10) for r in reviewers), 'A reviewer rejected or required approval is missing')
+    for identity in config.get('reviewers', []):
+        require(any(r.get('id') == identity and r.get('id') != creator and r.get('vote', 0) >= 10 for r in reviewers), 'Configured release reviewer has not approved')
+    blocking = [e for e in evaluations if e.get('configuration', {}).get('isBlocking') is True and e['configuration'].get('isEnabled') is True]
+    require(blocking and all(e.get('status') == 'approved' for e in blocking), 'Required Azure branch policies are missing or not approved')
+    require(any(e['configuration'].get('settings', {}).get('minimumApproverCount', 0) >= 1 and
+                e['configuration']['settings'].get('resetOnSourcePush') is True for e in blocking),
+            'Require a blocking minimum-reviewer policy that resets approvals on source updates')
+    return match.group(1)
+
+
+def approved(config, pr_id, api_factory=rp.Azure):
+    require(re.fullmatch(r'[1-9][0-9]{0,9}', str(pr_id)), 'Enter the release approval PR number')
+    require(config['revision'] == 'ocp', 'Release approval target must be ocp')
+    git = rp.transport(config['repository'], config['revision'])
+    api = api_factory(git, config.get('apiVersion', '6.0'))
+    pr = api.call('GET', '/pullrequests/' + str(pr_id))
+    project = pr.get('repository', {}).get('project', {}).get('id', '')
+    require(re.fullmatch(r'[0-9a-fA-F-]{36}', project), 'Azure omitted the PR project identity')
+    policy = copy.copy(api)
+    policy.base = api.base.split('/_apis/git/repositories/', 1)[0] + '/_apis/policy'
+    policy.api_version = '6.0-preview.1'
+    evaluations = policy.call('GET', '/evaluations', query={
+        'artifactId': 'vstfs:///CodeReview/CodeReviewId/' + project + '/' + str(pr_id)}).get('value', [])
+    request_id = validate_approval(pr, config, pr_id, evaluations)
+    store = rp.ReleaseCatalog({**config['foundationVersioning'], 'directory': 'releases'})
+    reservation = store.request(request_id)
+    require(reservation is not None, 'Approved proposal has no immutable candidate reservation')
+    manifest = reservation['manifest']
+    version = manifest.get('release', {}).get('id', '')
+    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+', version) and
+            manifest['release'].get('workflow') == 'approval-first' and manifest['release'].get('initialBaseline') is True,
+            'Use an approval-first initial release plan; artifact-first trial proposals cannot be executed here')
+    require(manifest.get('evidence', {}).get('versioningRevision') == config['foundationVersioning']['revision'], 'Versioning branch differs from approved plan')
+    path = 'releases/' + version + '/release.yaml'
+    with tempfile.TemporaryDirectory(prefix='release-approval-') as directory:
+        repo = git.checkout(Path(directory))
+        payloads = []
+        for key in ('lastMergeSourceCommit', 'lastMergeCommit'):
+            sha = pr[key]['commitId']
+            git.git(repo, 'fetch', '--depth', '1', 'origin', sha)
+            payloads.append(git.git(repo, 'show', sha + ':' + path).stdout)
+        require(payloads[0] == payloads[1] and fingerprint(yaml.safe_load(payloads[1])) == fingerprint(manifest),
+                'Merged manifest differs from the approved source or immutable reservation')
+    inputs = {'release': manifest['release'], 'changes': manifest['changes']}
+    selected = rc.validate_selection(config, inputs)
+    for scope in ('backend', 'frontend'):
+        rows = [c for c in manifest['changes'] if c.get('scope') == scope]
+        settings = config['applications'][scope]
+        require(all(c.get('configuration') == settings['gitops'] and c.get('buildEnvironment') == settings['env'] and
+                    c.get('imageRepository') == settings['imageRepository'] and
+                    c['source']['repository'] == settings['sourceRepository'] and c['source']['branch'] == settings['sourceRevision'] and
+                    re.fullmatch(r'[0-9a-f]{40}', c['source']['commit']) for c in rows), 'Application source mapping differs from approved plan')
+        require(len({fingerprint(c['source']) for c in rows}) <= 1, 'One scope cannot have multiple source revisions')
+    evidence = {'prId': str(pr_id), 'manifestRepository': config['repository'], 'manifestPath': path,
+                'manifestCommit': pr['lastMergeCommit']['commitId'], 'approvedSourceCommit': pr['lastMergeSourceCommit']['commitId'],
+                'manifestHash': fingerprint(manifest), 'releaseId': version}
+    return manifest, selected, evidence, store
+
+
+def release_branch(settings, source, version, api_factory=rp.Azure):
+    branch = 'release/' + version
+    api = api_factory(rp.transport(settings['sourceRepository'], source['branch']))
+    name = 'refs/heads/' + branch
+    rows = api.call('GET', '/refs', query={'filter': 'heads/' + branch}).get('value', [])
+    exact = [r for r in rows if r.get('name') == name]
+    if exact:
+        require(len(exact) == 1 and exact[0].get('objectId') == source['commit'], 'Existing release branch points to another commit')
+    else:
+        result = api.call('POST', '/refs', body=[{'name': name, 'oldObjectId': '0'*40, 'newObjectId': source['commit']}])
+        require(len(result.get('value', [])) == 1 and result['value'][0].get('success') is True,
+                'Cannot create release branch; check source repository Create branch permission')
+    return {**source, 'branch': branch}
+
+
+def foundation_preflight(config, manifest):
+    rows = [c for c in manifest['changes'] if c['type'] == 'application-foundation']
+    for c in rows:
+        require(c['component'] == '3scale' and c['chart'] == 'threescale-crs' and c['registry'] == config['threeScale']['registry'], 'Unexpected approved Foundation artifact')
+        target = c['configuration']
+        require((target['repository'], target['branch'], target['directory']) == (config['threeScale']['gitopsRepository'],
+                config['threeScale']['branch'], config['threeScale']['valuesDirectory']), 'Foundation target differs from configured trial')
+        git = rp.transport(target['repository'], target['branch'])
+        with tempfile.TemporaryDirectory(prefix='release-foundation-check-') as directory:
+            repo = git.checkout(Path(directory))
+            require(git.git(repo, 'rev-parse', 'HEAD').stdout.strip() == target['commit'] and
+                    files(rp.safe_path(repo, target['directory'])) == target['files'],
+                    'Foundation GitOps changed after approval; prepare a new plan')
+        with tempfile.TemporaryDirectory(prefix='release-chart-check-') as directory:
+            result = subprocess.run(['helm', 'pull', c['registry'] + '/' + c['chart'], '--version', c['chartVersion'],
+                                     '--destination', directory], capture_output=True, text=True, timeout=180)
+            require(result.returncode == 0 and 'Digest: ' + c['chartDigest'] in result.stdout + result.stderr,
+                    'Approved Foundation chart is unavailable or its digest changed')
+    return rows
+
+
+def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure):
+    manifest, selected, evidence, store = approved(config, pr_id, api_factory)
+    version = manifest['release']['id']
+    key = 'executions/' + version + '/preprod.yaml'
+    previous = store.read(key)
+    if previous:
+        require(previous['approval'] == evidence, 'Prior execution belongs to another approved manifest')
+        return previous
+    # One owner per approved candidate prevents concurrent rebuild/redeployment.
+    store.write({'claims/' + version + '/preprod.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
+    foundation = foundation_preflight(config, manifest)
+    saved = {'inputsCommit': manifest['inputs']['commit'], 'inputsHash': manifest['inputs']['sha256'],
+             'selected': {**selected, 'foundation': []}, 'sources': {}}
+    for scope in ('backend', 'frontend'):
+        rows = [c for c in manifest['changes'] if c.get('scope') == scope]
+        if rows:
+            saved['sources'][scope] = release_branch(config['applications'][scope], rows[0]['source'], version, api_factory)
+    # Selected application scopes launch together, strictly after the merged approval check.
+    proof = rc.build_all(config, saved, run_id, cluster) if any(saved['selected'].values()) else {
+        'inputsCommit': saved['inputsCommit'], 'inputsHash': saved['inputsHash'], 'selected': saved['selected'], 'sources': {}, 'runs': {}}
+    application_manifest = rc.collect_combined(config, {'release': manifest['release'], 'changes': [c for c in manifest['changes'] if c['type'] == 'application']},
+        manifest['inputs']['commit'], manifest['inputs']['sha256'], manifest['release'].get('databaseScripts', []), proof) if proof['runs'] else {'changes': []}
+    # Fail closed if Foundation moved while application builds were running.
+    foundation_preflight(config, manifest)
+    record = {'schemaVersion': 1, 'status': 'gitops-updated', 'deploymentHealth': 'not-checked-argo-disabled',
+              'approval': evidence, 'runId': run_id, 'runName': run_name,
+              'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': application_manifest['changes'] + foundation,
+              'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
+    store.write({key: record})
+    return record
+
+
+def main():
+    config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
+    stage = os.environ['RELEASE_STAGE']
+    if stage == 'plan':
+        result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
+        for name, value in result.items():
+            (Path('/tekton/results') / name).write_text(value)
+    else:
+        record = execute(config, os.environ['PR_ID'], os.environ['RUN_ID'], os.environ['RUN_NAME'], rc.Cluster(os.environ['RUN_NAMESPACE']))
+        Path('/tekton/results/release-version').write_text(record['approval']['releaseId'])
+        Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/preprod.yaml')
+        print('Approved release recorded: ' + record['approval']['releaseId'] + '; GitOps updated, Argo health not checked', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print('Release lifecycle failed: ' + (str(error) if isinstance(error, ValueError) else
+              'check approval, branch policies, repository/registry permissions and child run logs'), flush=True)
+        raise SystemExit(1)

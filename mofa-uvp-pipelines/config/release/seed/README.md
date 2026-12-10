@@ -1,20 +1,21 @@
 # Release inputs — ocp
 
-Edit release-inputs.yaml on UnifiedVisa-Releases/ocp. Three sections select backend
-services, frontend portals and the 3scale Foundation component. enabled false skips a
-section; only explicitly listed services are built. Keep initialBaseline true for this
-trial. Declare databaseDependency when external database work is required.
+Edit release-inputs.yaml on UnifiedVisa-Releases/ocp. Enable backend, frontend and/or
+Foundation; list only the desired services/components. Keep initialBaseline true for
+this trial and declare database dependencies. No manual SHA/tag/digest is entered here.
 
-Start application-release-candidate once with the agreed product base-version X.Y.Z.
-The coordinator captures BE/FE preprod and 3scale dev revisions, starts selected work
-in parallel, waits for actual successful builds and creates one approval PR containing
-releases/X.Y.Z-rc.N/release.yaml. No manual SHA/digest/tag entries are needed here.
+Preferred approval-first flow:
+1. Publish the selected Foundation chart/configuration using its existing pipeline.
+2. Start application-release-prepare with product base-version X.Y.Z.
+3. Review and merge the generated release manifest PR with required Azure approval policies.
+4. Start application-release-execute with its PR number; follow the worker through actual
+   BE/FE builds, existing GitOps updates and versioning execution evidence.
 
-The existing pipelines retain their configured GitOps updates before that PR. This
-is the agreed artifact-first trial, not an approval-before-deployment gate. 3scale
-Argo integration remains disabled. Post-merge execution and production/DR promotion
-are not implemented by this trial.
+Versioning stays on master; Release inputs/PRs stay on ocp. The product manifest owns
+the approved sources and Foundation references; actual BE/FE digests are written after
+builds to versioning's execution record, linked to that immutable approved manifest.
 
-Do not change ocp or Helm-upgrade the shared configuration during an active run.
-Never store credentials or SQL containing secrets in the Release repository.
-See the appdev config/release README for installation, branch mappings and run results.
+The separate application-release-candidate entry retains the earlier artifact-first trial.
+Argo sync is disabled and production/DR orchestration is not enabled. SQL execution is
+external. Never commit credentials or SQL containing secrets here. Refer to appdev's
+config/release/README.md for policies, permissions, branch mappings and recovery limits.

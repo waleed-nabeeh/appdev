@@ -264,3 +264,7 @@ releasePreparation:
 
 releaseCandidate:
   enabled: false
+
+# Approval-first initial release to GitOps only. Argo/production writes remain separate.
+releaseLifecycle:
+  enabled: false

@@ -31,6 +31,14 @@ class ReleaseCatalog(Catalog):
                     return old
                 parent = self.path(repo, 'candidates/' + base_version)
                 numbers = [int(p.stem) for p in parent.glob('*.yaml') if p.stem.isdigit()]
+                # Preserve the product high-water mark copied from master; service versions
+                # are independent and must not seed this counter.
+                for snapshot in (repo / 'environments/preprod/product/preprod.yaml',):
+                    if snapshot.is_file() and not snapshot.is_symlink():
+                        product = read_yaml(snapshot)
+                        match = re.fullmatch(re.escape(base_version) + r'-rc\.([0-9]+)', str(product.get('version', '')))
+                        if match:
+                            numbers.append(int(match.group(1)))
                 candidate = base_version + '-rc.' + str(max(numbers, default=0) + 1)
                 record = {'runId': run_id, 'requestHash': fingerprint(manifest), 'manifest': {**manifest,
                           'release': {**manifest['release'], 'id': candidate}}}
@@ -87,7 +95,7 @@ class Azure:
         pr = existing[0] if existing else self.call('POST', '/pullrequests', {
             'sourceRefName': source, 'targetRefName': target,
             'title': 'Release ' + version + ' - initial trial',
-            'description': 'Review ' + manifest_path + '. Exact image/chart digests and configuration/source revisions are captured. '
+            'description': 'Review ' + manifest_path + '. Pinned source/configuration revisions and available artifact references are captured. Check the manifest workflow before execution. '
                            'This PR does not deploy, approve itself or bypass branch policies. Database work remains external.',
             'reviewers': [{'id': reviewer} for reviewer in reviewers]})
         require(pr.get('sourceRefName') == source and pr.get('targetRefName') == target
@@ -207,7 +215,7 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None, fou
             'changes': [change]}
 
 
-def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml'), captured=None):
+def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml'), captured=None, planner=None):
     require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version),
             'Enter the agreed product base-version as X.Y.Z; no product version is assumed')
     require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', run_id), 'Invalid PipelineRun identity')
@@ -215,7 +223,7 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
     require(config['revision'] == 'ocp', 'Release preparation is restricted to the ocp trial branch')
     release_store = ReleaseCatalog({**config['foundationVersioning'], 'directory': 'releases'})
     release_git = transport(config['repository'], config['revision'])
-    request_identity = fingerprint({'config': config, 'baseVersion': base_version, **({'captured': captured} if captured else {})})
+    request_identity = fingerprint({'config': config, 'baseVersion': base_version, **({'captured': captured} if captured else {}), **({'workflow': 'approval-first'} if planner else {})})
     existing = release_store.request(run_id)
     with tempfile.TemporaryDirectory(prefix='release-proposal-') as directory:
         repo = release_git.checkout(Path(directory))
@@ -233,7 +241,9 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
                 inputs_path.write_text(seed_path.read_text())
             inputs = read_yaml(inputs_path)
             scripts = release_git.git(repo, 'ls-files', '--', '*.sql', '*.SQL').stdout.splitlines()
-            if captured:
+            if planner:
+                manifest = planner(config, inputs, target_commit, fingerprint(inputs), scripts)
+            elif captured:
                 require(fingerprint(inputs) == captured['inputsHash'], 'Release selections changed during builds')
                 from release_candidate import collect_combined
                 manifest = collect_combined(config, inputs, target_commit, fingerprint(inputs), scripts, captured)

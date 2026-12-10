@@ -32,14 +32,17 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-keycloak-build | Build, scan and sign the custom Keycloak image |
 | application-foundation-ci | Validate, package and publish a selected Foundation Helm chart |
 | application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
-| application-release-prepare | Propose a manifest from completed 3scale artifacts |
+| application-release-prepare | Plan selected BE/FE/Foundation sources and propose one approval manifest |
 | application-release-candidate | Start selected BE, FE and 3scale work together from ocp inputs, then one approval PR |
-| application-release-candidate-workflow | Timed coordinator worker; follow its results for the combined PR |
+| application-release-candidate-workflow | Timed artifact-first trial worker; follow its results for the combined PR |
+| application-release-execute | Start approved release execution using the merged PR number |
+| application-release-execute-workflow | Verify approval, build approved application revisions and record preprod GitOps evidence |
 
-For the combined initial trial, edit `UnifiedVisa-Releases/ocp/release-inputs.yaml`,
-then start `application-release-candidate` with the product base-version. See
-[the selection table and run instructions](config/release/README.md). Existing BE/FE
-GitOps updates remain part of those builds before the resulting approval PR.
+For the preferred initial R2 flow, edit `UnifiedVisa-Releases/ocp/release-inputs.yaml`,
+start `application-release-prepare` with the product base-version, review/merge its PR,
+then start `application-release-execute` with the PR number. Versioning stays on master.
+See [policies, permissions and run instructions](config/release/README.md). Argo sync is
+disabled and this records preprod GitOps outcome, not a production deployment.
 
 The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
 result identifies the child fanout run; follow that run for the actual build result.

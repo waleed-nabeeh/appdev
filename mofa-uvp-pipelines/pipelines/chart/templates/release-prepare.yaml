@@ -16,6 +16,8 @@ data:
 {{ .Files.Get "files/release_prepare.py" | indent 4 }}
   foundation_versioning.py: |
 {{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
+  release_lifecycle.py: |
+{{ .Files.Get "files/release_lifecycle.py" | indent 4 }}
   release_candidate.py: |
 {{ .Files.Get "files/release_candidate.py" | indent 4 }}
   release-inputs.yaml: |
@@ -90,7 +92,7 @@ kind: Pipeline
 metadata:
   name: application-release-prepare
 spec:
-  description: Prepare the initial 3scale Foundation release.yaml and Azure approval PR in UnifiedVisa-Releases/ocp. No builds, self-approval, merge, GitOps update or deployment.
+  description: Prepare an initial release manifest and approval PR in UnifiedVisa-Releases/ocp. With releaseLifecycle enabled, plan all selected BE/FE/Foundation components without building or deploying.
   params:
     - name: base-version
       type: string
@@ -126,6 +128,7 @@ spec:
               - {name: BASE_VERSION, value: $(params.base-version)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RESULTS_DIRECTORY, value: /tekton/results}
+              - {name: RELEASE_STAGE, value: plan}
             volumeMounts:
               - {name: configuration, mountPath: /configuration, readOnly: true}
               - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
@@ -137,5 +140,5 @@ spec:
               cp -R /credentials/git/. "$HOME"/
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
-              python3 /configuration/release_prepare.py
+              python3 /configuration/{{ ternary "release_lifecycle.py" "release_prepare.py" .Values.releaseLifecycle.enabled }}
 {{- end }}

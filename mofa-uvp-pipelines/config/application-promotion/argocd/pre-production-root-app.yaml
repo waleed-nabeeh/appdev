@@ -1,0 +1,38 @@
+# Proposed owner-file update from the supplied Argo export; commit through the argocd repository.
+# Review current ownership first. No automated synchronization is enabled here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: preprod-uvisa-root-application
+  namespace: visa-argocd
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+  labels:
+    unifiedvisaplatform.mofa.gov.sa/environment: pre-production
+spec:
+  project: preprod-uvisa-app-infrastructure
+  destination:
+    namespace: visa-argocd
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ApplyOutOfSyncOnly=true
+  source:
+    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
+    targetRevision: pre-production
+    path: pre-production
+    helm:
+      version: v3
+      valueFiles:
+      - apps/global.yaml
+      - apps/infrastructure-apps.yaml
+      - apps/core-apps.yaml
+      - apps/external-secrets.yaml
+      - apps/matomo.yaml
+      - apps/appian.yaml
+      - apps/drupal.yaml
+      - apps/rdi.yaml
+      - apps/config-maps.yaml
+      - apps/backend.yaml
+      - apps/frontend.yaml

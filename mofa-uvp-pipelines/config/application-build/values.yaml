@@ -269,3 +269,7 @@ releasePreparation:
 # One trial run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
 releaseCandidate:
   enabled: true
+
+# Preferred R2 flow: prepare -> review/merge PR -> execute by PR number.
+releaseLifecycle:
+  enabled: true

@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false")
+    '-f', 'config/application-build/values.yaml', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -61,3 +61,24 @@ config = YAML.safe_load(candidate_after.fetch(['ConfigMap', 'release-prepare-con
 end
 check(config.dig('threeScale', 'branch') == 'ocp-preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale trial mapping')
 puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and existing branch mappings'
+
+lifecycle_docs = lambda do |enabled|
+  output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
+    '-f', 'config/application-build/values.yaml', '--set', "releaseLifecycle.enabled=#{enabled}")
+  check(status.success?, error)
+  YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
+end
+old = lifecycle_docs.call(false)
+current = lifecycle_docs.call(true)
+old.each { |key, value| check(key == ['Pipeline', 'application-release-prepare'] || current[key] == value, "Approval flow changed unrelated resource #{key}") }
+check((current.keys - old.keys).sort == [['Role','release-execute'],['RoleBinding','release-execute'],
+      ['Pipeline','application-release-execute'],['Pipeline','application-release-execute-workflow']].sort, 'Unexpected approval execution resources')
+execute = current.fetch(['Pipeline','application-release-execute'])['spec']
+check(execute['params'].map { |p| p['name'] } == ['pr-id'] && !execute.key?('workspaces'), 'Execution must ask only for approval PR ID')
+plan_step = current.fetch(['Pipeline','application-release-prepare'])['spec']['tasks'][0]['taskSpec']['steps'][0]
+check(plan_step['script'].include?('/configuration/release_lifecycle.py'), 'Prepare must plan rather than build before approval')
+execution_role = current.fetch(['Role','release-execute'])['rules']
+check(execution_role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']}], 'Execution role must not mutate runs or cluster resources')
+config = YAML.safe_load(current.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
+check(config.dig('foundationVersioning','revision') == 'master', 'Keep existing versioning master branch')
+puts 'PASS: approval-first preparation, PR-only execution input, narrow RBAC and preserved master branch'

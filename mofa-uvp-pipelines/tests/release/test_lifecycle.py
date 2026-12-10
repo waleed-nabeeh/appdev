@@ -1,0 +1,176 @@
+"""Approval-first tests use real local Git stores and mocked Azure/OpenShift APIs."""
+import copy
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import yaml
+import test_candidate as candidate_tests
+import release_lifecycle as life
+import release_prepare as rp
+
+PLAN = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+EXEC = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+
+
+class LifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = candidate_tests.CandidateTest()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.f = self.fixture.f
+        self.config = self.fixture.config
+        self.config['foundationVersioning']['revision'] = 'master'
+        self.prepared = rp.prepare(self.config, '2.0.0', PLAN, self.f.API, planner=life.plan)
+        self.source_commit = self.prepared['manifest-commit']
+        self.f.git(self.f.release, 'merge', '--no-ff', 'release/proposals/'+PLAN, '-m', 'approved merge fixture')
+        self.merge_commit = self.f.git(self.f.release, 'rev-parse', 'HEAD')
+        self.pr = {'pullRequestId': 42, 'repository': {'remoteUrl': self.config['repository'], 'project': {'id': PLAN}},
+                   'sourceRefName': 'refs/heads/release/proposals/'+PLAN, 'targetRefName': 'refs/heads/ocp',
+                   'status': 'completed', 'mergeStatus': 'succeeded', 'createdBy': {'id': 'author'},
+                   'lastMergeSourceCommit': {'commitId': self.source_commit}, 'lastMergeCommit': {'commitId': self.merge_commit},
+                   'reviewers': [{'id': 'reviewer', 'vote': 10}]}
+        self.policies = [{'configuration': {'isBlocking': True, 'isEnabled': True,
+                          'settings': {'minimumApproverCount': 1, 'resetOnSourcePush': True}}, 'status': 'approved'}]
+        self.refs = {}
+        self.calls = []
+        owner = self
+        class API:
+            def __init__(self, transport, version='6.0'):
+                self.is_release = transport.url == str(owner.f.release)
+                self.base = 'https://azure.invalid/Org/Project/_apis/git/repositories/release'
+                self.api_version = version
+            def call(self, method, path, body=None, query=None):
+                owner.calls.append((method, path))
+                if path.startswith('/pullrequests/'):
+                    return copy.deepcopy(owner.pr)
+                if path == '/evaluations':
+                    return {'value': copy.deepcopy(owner.policies)}
+                if path == '/refs' and method == 'GET':
+                    return {'value': [{'name': name, 'objectId': sha} for name, sha in owner.refs.items()]}
+                if path == '/refs' and method == 'POST':
+                    ref = body[0]
+                    owner.refs[ref['name']] = ref['newObjectId']
+                    return {'value': [{'success': True}]}
+                raise AssertionError((method, path))
+        self.API = API
+
+    def manifest(self):
+        store = self.f.local_catalog({**self.config['foundationVersioning'], 'directory':'releases'}, self.f.original_release_class)
+        return store.request(PLAN)['manifest']
+
+    def test_plan_captures_sources_without_builds_or_images(self):
+        manifest = self.manifest()
+        self.assertEqual(manifest['release']['workflow'], 'approval-first')
+        apps = [c for c in manifest['changes'] if c['type'] == 'application']
+        self.assertEqual(len(apps), 2)
+        self.assertTrue(all(c['source']['commit'] == self.f.source_commit and 'imageDigest' not in c for c in apps))
+        self.assertEqual(manifest['evidence']['versioningRevision'], 'master')
+
+    def test_valid_merged_approval_binds_exact_manifest(self):
+        manifest, selected, evidence, _ = life.approved(self.config, 42, self.API)
+        self.assertEqual(evidence['manifestCommit'], self.merge_commit)
+        self.assertEqual(evidence['manifestHash'], rp.fingerprint(manifest))
+        self.assertEqual(selected['backend'], ['acl-service'])
+
+    def test_active_pr_self_approval_bypass_and_policy_failure_are_blocked(self):
+        variants = [dict(self.pr,status='active'), dict(self.pr, completionOptions={'bypassPolicy': True}),
+                    dict(self.pr, reviewers=[{'id':'author','vote':10}]), dict(self.pr,targetRefName='refs/heads/master')]
+        for pr in variants:
+            with self.subTest(pr=pr), self.assertRaises(ValueError):
+                life.validate_approval(pr, self.config, 42, self.policies)
+        with self.assertRaises(ValueError):
+            life.validate_approval(self.pr, self.config, 42, [])
+        bad = copy.deepcopy(self.policies)
+        bad[0]['configuration']['settings']['resetOnSourcePush'] = False
+        with self.assertRaises(ValueError):
+            life.validate_approval(self.pr, self.config, 42, bad)
+
+    def test_manifest_changed_in_merge_is_rejected(self):
+        path = self.f.release / self.prepared['manifest-path']
+        path.write_text(path.read_text().replace('databaseDependency: false','databaseDependency: true'))
+        self.f.git(self.f.release, 'add', '.')
+        self.f.git(self.f.release, 'commit', '-qm', 'tampered merge fixture')
+        self.pr['lastMergeCommit']['commitId'] = self.f.git(self.f.release, 'rev-parse','HEAD')
+        with self.assertRaisesRegex(ValueError, 'Merged manifest differs'):
+            life.approved(self.config, 42, self.API)
+
+    def test_changed_deployment_mapping_is_rejected(self):
+        self.config['applications']['frontend']['gitops']['branch'] = 'production'
+        with self.assertRaisesRegex(ValueError, 'mapping differs'):
+            life.approved(self.config, 42, self.API)
+
+    def test_source_release_branch_reuse_and_conflict(self):
+        source = self.manifest()['changes'][-1]['source']
+        branch = life.release_branch(self.config['applications']['frontend'], source, '2.0.0-rc.1', self.API)
+        self.assertEqual(branch['branch'], 'release/2.0.0-rc.1')
+        self.assertEqual(life.release_branch(self.config['applications']['frontend'], source, '2.0.0-rc.1', self.API), branch)
+        self.refs['refs/heads/release/2.0.0-rc.1'] = '0'*40
+        with self.assertRaises(ValueError):
+            life.release_branch(self.config['applications']['frontend'], source, '2.0.0-rc.1', self.API)
+
+    def test_execute_after_approval_records_actual_artifacts_and_reuses_success(self):
+        self.fixture.record_applications()
+        repo = self.f.remotes[self.f.urls['versioning']]
+        for scope, uid in [('backend',candidate_tests.BACK), ('frontend',candidate_tests.FRONT)]:
+            path = repo / ('environments/preprod/runs/preprod/'+scope+'-'+uid+'.yaml')
+            record = yaml.safe_load(path.read_text())
+            record['sourceRevision'] = 'release/2.0.0-rc.1'
+            path.write_text(yaml.safe_dump(record))
+        self.f.git(repo,'add','.')
+        self.f.git(repo,'commit','-qm','release branch build records')
+        cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+        with patch.object(life, 'foundation_preflight', side_effect=lambda config,m: [c for c in m['changes'] if c['type']=='application-foundation']):
+            record = life.execute(self.config,42,EXEC,'executor',cluster,self.API)
+            self.assertEqual(record['status'],'gitops-updated')
+            self.assertEqual(record['deploymentHealth'],'not-checked-argo-disabled')
+            self.assertEqual(len(record['changes']),3)
+            self.assertTrue(any(c.get('imageDigest') for c in record['changes']))
+            self.assertEqual(life.execute(self.config,42,EXEC,'executor',cluster,self.API),record)
+        self.assertEqual(self.calls[0][1],'/pullrequests/42')
+        self.assertEqual(self.calls[1][1],'/evaluations')
+        self.assertTrue(self.refs)
+
+    def test_foundation_reuses_approved_chart_and_rejects_digest_or_gitops_changes(self):
+        import subprocess
+        manifest = self.manifest()
+        chart = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
+        real = subprocess.run
+        digest = [chart['chartDigest']]
+        def command(args, **kwargs):
+            if args[0] == 'helm':
+                self.assertEqual(args[1], 'pull')
+                return subprocess.CompletedProcess(args, 0, 'Digest: ' + digest[0], '')
+            return real(args, **kwargs)
+        with patch.object(subprocess, 'run', side_effect=command):
+            self.assertEqual(life.foundation_preflight(self.config, manifest), [chart])
+            digest[0] = 'sha256:'+'0'*64
+            with self.assertRaisesRegex(ValueError, 'digest changed'):
+                life.foundation_preflight(self.config, manifest)
+            (self.f.gitops / 'envs/preprod/values.yaml').write_text('moved: true\n')
+            self.f.git(self.f.gitops, 'add', '.')
+            self.f.git(self.f.gitops, 'commit', '-qm', 'configuration moved')
+            with self.assertRaisesRegex(ValueError, 'changed after approval'):
+                life.foundation_preflight(self.config, manifest)
+
+    def test_unapproved_execution_has_no_child_or_source_branch_writes(self):
+        self.pr['status'] = 'active'
+        cluster = candidate_tests.Cluster(self.fixture.saved,self.fixture.foundation)
+        with self.assertRaises(ValueError):
+            life.execute(self.config,42,EXEC,'executor',cluster,self.API)
+        self.assertEqual(cluster.calls,[])
+        self.assertEqual(self.refs,{})
+
+    def test_product_counter_continues_above_existing_product_snapshot(self):
+        repo = self.f.remotes[self.f.urls['versioning']]
+        path = repo / 'environments/preprod/product/preprod.yaml'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('version: 2.0.0-rc.7\n')
+        self.f.git(repo,'add','.')
+        self.f.git(repo,'commit','-qm','existing product high water mark')
+        store = self.f.local_catalog({**self.config['foundationVersioning'],'directory':'releases'}, self.f.original_release_class)
+        record = store.reserve('new-request','2.0.0',{'release':{'initialBaseline':True}})
+        self.assertEqual(record['manifest']['release']['id'],'2.0.0-rc.8')
+
+
+if __name__ == '__main__':
+    unittest.main()
