@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', "releasePreparation.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -35,3 +35,29 @@ Dir.mktmpdir('release-script') do |dir|
   check(system('bash', '-n', path), 'Invalid preparation shell')
 end
 puts 'PASS: opt-in release preparation, existing-resource parity, single input, results, Secret reuse and shell syntax'
+
+def candidate_render(enabled)
+  output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
+    '-f', 'config/application-build/values.yaml', '--set', "releaseCandidate.enabled=#{enabled}")
+  check(status.success?, error)
+  YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
+end
+candidate_before = candidate_render(false)
+candidate_after = candidate_render(true)
+candidate_before.each { |key, value| check(candidate_after[key] == value, "Candidate altered existing resource #{key}") }
+check((candidate_after.keys - candidate_before.keys).sort == [
+  ['Role', 'release-candidate'], ['RoleBinding', 'release-candidate'],
+  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow']].sort, 'Unexpected coordinator resources')
+entry = candidate_after.fetch(['Pipeline', 'application-release-candidate'])['spec']
+worker = candidate_after.fetch(['Pipeline', 'application-release-candidate-workflow'])['spec']
+check(entry['params'].map { |p| p['name'] } == ['base-version'] && !entry.key?('workspaces'), 'Coordinator must require only product version')
+check(worker['tasks'][0]['retries'] == 1, 'Coordinator retry changed')
+role = candidate_after.fetch(['Role', 'release-candidate'])['rules']
+check(role.all? { |rule| rule['verbs'] == %w[get create] } && role.map { |r| r['resources'] } == [['pipelineruns'], ['configmaps']], 'Coordinator RBAC must not patch/delete resources')
+config = YAML.safe_load(candidate_after.fetch(['ConfigMap', 'release-prepare-config'])['data']['config.yaml'])
+%w[backend frontend].each do |scope|
+  check(config.dig('applications', scope, 'sourceRevision') == 'preprod', 'Combined trial must preserve current application sources')
+  check(config.dig('applications', scope, 'gitops', 'branch') == 'pre-production', 'Combined trial must preserve application GitOps branch')
+end
+check(config.dig('threeScale', 'branch') == 'ocp-preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale trial mapping')
+puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and existing branch mappings'

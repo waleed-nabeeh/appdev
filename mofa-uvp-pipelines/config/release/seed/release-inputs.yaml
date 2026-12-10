@@ -1,10 +1,21 @@
-# Initial trial inputs for UnifiedVisa-Releases/ocp.
-# The preparation pipeline captures exact artifacts and commits automatically.
+# Edit this file in UnifiedVisa-Releases, branch ocp.
+# Set enabled false to skip a section. Only listed services are built.
+# Branches, credentials, storage, SHAs and digests are captured/configured automatically.
 release:
   type: normal
   initialBaseline: true
   databaseDependency: false
 
-changes:
-  - type: application-foundation
-    component: 3scale
+components:
+  backend:
+    enabled: true
+    services:
+      - acl-service
+  frontend:
+    enabled: true
+    services:
+      - admin-portal
+  foundation:
+    enabled: true
+    components:
+      - 3scale

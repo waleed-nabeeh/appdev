@@ -261,3 +261,6 @@ releasePreparation:
   environment: preprod
   apiVersion: "6.0"
   reviewers: []
+
+releaseCandidate:
+  enabled: false

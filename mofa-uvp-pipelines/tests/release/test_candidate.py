@@ -1,0 +1,196 @@
+"""Combined coordinator tests: local Git evidence plus mocked OpenShift runs."""
+import copy
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+import yaml
+import test_prepare as original_tests
+ROOT = original_tests.ROOT
+import release_prepare as rp
+import release_candidate as rc
+
+UID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+BACK = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+FRONT = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+FOUND = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
+
+
+class Cluster:
+    namespace = 'devops'
+    def __init__(self, saved, foundation, delayed=False):
+        self.objects = {}
+        self.calls = []
+        self.saved = saved
+        self.foundation = foundation
+        self.delayed = delayed
+        self.failed = False
+    def get(self, kind, name):
+        self.calls.append(('get', kind, name))
+        if name in ('backend-actual', 'frontend-actual'):
+            scope = name.split('-')[0]
+            return {'metadata': {'name': name, 'uid': BACK if scope == 'backend' else FRONT,
+                    'labels': {'customer.mofa.gov.sa/dispatch-uid': scope + '-entry'},
+                    'annotations': {'customer.mofa.gov.sa/source-commit': self.saved['sources'][scope]['commit']}},
+                    'status': {'conditions': [{'type': 'Succeeded', 'status': 'False' if self.failed else 'Unknown' if self.delayed else 'True'}]}}
+        return self.objects.get(name)
+    def create(self, resource):
+        name = resource['metadata']['name']
+        self.calls.append(('create', resource['kind'], name))
+        if name in self.objects:
+            return self.objects[name]
+        result = copy.deepcopy(resource)
+        if resource['kind'] == 'PipelineRun':
+            scope = next(scope for scope in ('backend', 'frontend', 'foundation') if name.startswith('release-'+scope+'-'))
+            result['metadata']['uid'] = FOUND if scope == 'foundation' else scope + '-entry'
+            values = {'build-pipeline-run': scope + '-actual'} if scope != 'foundation' else self.foundation
+            result['status'] = {'conditions': [{'type': 'Succeeded', 'status': 'True'}],
+                                'results': [{'name': k, 'value': v} for k, v in values.items()]}
+        self.objects[name] = result
+        return result
+
+
+class CandidateTest(unittest.TestCase):
+    def setUp(self):
+        self.f = original_tests.PrepareTest()
+        self.f.setUp()
+        self.addCleanup(self.f.tearDown)
+        f = self.f
+        self.config = f.config
+        self.config.update(environment='preprod', serviceAccount='pipeline', foundationWorkspaceSize='3Gi',
+                           applicationVersioning={'enabled': True, 'directory': 'environments/preprod', 'environment': 'preprod'})
+        self.config['applications'] = {scope: {'enabled': True, 'sourceRepository': f.urls['source'], 'sourceRevision': 'dev',
+            'services': ['acl-service'] if scope == 'backend' else ['admin-portal'], 'env': 'dev', 'imageRepository': 'registry.invalid/devops',
+            'gitops': {'repository': f.urls['gitops'], 'branch': 'ocp-preprod', 'file': scope+'.yaml'}} for scope in ('backend', 'frontend')}
+        self.inputs = yaml.safe_load((ROOT / 'config/release/seed/release-inputs.yaml').read_text())
+        (f.release / 'release-inputs.yaml').write_text(yaml.safe_dump(self.inputs))
+        f.git(f.release, 'add', '.')
+        f.git(f.release, 'commit', '-qm', 'combined selections')
+        f.target = f.git(f.release, 'rev-parse', 'HEAD')
+        self.saved = {'inputsCommit': f.target, 'inputsHash': rp.fingerprint(self.inputs),
+                      'selected': rc.validate_selection(self.config, self.inputs),
+                      'sources': {scope: {'commit': f.source_commit, 'repository': f.urls['source'], 'branch': 'dev'} for scope in ('backend','frontend','foundation')}}
+        self.foundation = {'source-commit': f.source_commit, 'chart-version': f.artifact['version'], 'chart-digest': f.artifact['digest'],
+                           'gitops-commit': f.git(f.gitops, 'rev-parse', 'HEAD')}
+        self.patch = patch.object(rc, 'Catalog', side_effect=f.local_catalog)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def record_applications(self):
+        f = self.f
+        repo = f.remotes[f.urls['versioning']]
+        for scope, uid in (('backend', BACK), ('frontend', FRONT)):
+            name = self.saved['selected'][scope][0]
+            image_repo = 'registry.invalid/devops/'+name
+            digest = 'sha256:'+'e'*64
+            record = {'schemaVersion': 1, 'status': 'gitops-updated', 'scope': scope, 'runName': scope+'-actual', 'runId': uid,
+                      'environment': 'preprod', 'sourceUrl': f.urls['source'], 'sourceRevision': 'dev', 'sourceCommit': f.source_commit,
+                      'buildEnvironment': 'dev', 'selected': [name], 'gitopsCommit': self.foundation['gitops-commit'],
+                      'versions': {name: {'version': '1.0.0-rc.5'}},
+                      'images': {name: {'repository': image_repo, 'tag': '1.0.0-rc.5', 'digest': digest, 'image': image_repo+'@'+digest}}}
+            path = repo / ('environments/preprod/runs/preprod/'+scope+'-'+uid+'.yaml')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(yaml.safe_dump(record))
+        f.git(repo, 'add', '.')
+        f.git(repo, 'commit', '-qm', 'completed application evidence')
+
+    def proof(self, cluster=None):
+        return rc.build_all(self.config, self.saved, UID, cluster or Cluster(self.saved, self.foundation), sleep=lambda _: None)
+
+    def test_all_three_start_before_waiting_and_real_builds_are_awaited(self):
+        cluster = Cluster(self.saved, self.foundation, delayed=True)
+        sleeps = []
+        def sleep(_):
+            sleeps.append(True)
+            cluster.delayed = False
+        proof = rc.build_all(self.config, self.saved, UID, cluster, sleep=sleep)
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(set(proof['runs']), {'backend','frontend','foundation'})
+        self.assertEqual(proof['runs']['backend']['runName'], 'backend-actual')
+        creates = [i for i, call in enumerate(cluster.calls) if call[0] == 'create']
+        first_poll = next(i for i,c in enumerate(cluster.calls) if c[0] == 'get')
+        self.assertTrue(all(i < first_poll for i in creates))
+
+    def test_failed_actual_build_blocks_combined_proof(self):
+        cluster = Cluster(self.saved, self.foundation)
+        cluster.failed = True
+        with self.assertRaisesRegex(ValueError, 'Actual backend build failed'):
+            self.proof(cluster)
+        self.assertEqual(self.f.pr_calls, [])
+
+    def test_retry_reuses_children_without_duplicate_creations(self):
+        cluster = Cluster(self.saved, self.foundation)
+        first = self.proof(cluster)
+        second = self.proof(cluster)
+        self.assertEqual(first, second)
+        self.assertEqual(len(cluster.objects), 3)
+
+    def test_checkpoint_pins_sources_and_survives_source_movement(self):
+        cluster = Cluster(self.saved, self.foundation)
+        first = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster)
+        with patch.object(rp, 'transport', side_effect=AssertionError('must use saved checkpoint')):
+            self.assertEqual(rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster), first)
+        with self.assertRaisesRegex(ValueError, 'checkpoint differs'):
+            rc.checkpoint(self.config, '3.0.0', UID, 'parent', cluster)
+
+    def test_disabled_groups_are_skipped(self):
+        inputs = copy.deepcopy(self.inputs)
+        inputs['components']['backend']['enabled'] = False
+        inputs['components']['foundation']['enabled'] = False
+        self.assertEqual(rc.validate_selection(self.config, inputs), {'backend': [], 'frontend':['admin-portal'], 'foundation':[]})
+        saved = copy.deepcopy(self.saved)
+        saved['selected'] = rc.validate_selection(self.config, inputs)
+        proof = rc.build_all(self.config, saved, UID, Cluster(saved, self.foundation), sleep=lambda _: None)
+        self.assertEqual(set(proof['runs']), {'frontend'})
+
+    def test_unknown_service_is_rejected_before_launch(self):
+        self.inputs['components']['backend']['services'] = ['not-installed']
+        with self.assertRaisesRegex(ValueError, 'Unknown, disabled'):
+            rc.validate_selection(self.config, self.inputs)
+
+    def test_child_parameter_tampering_is_rejected(self):
+        expected = rc.child_spec(self.config, self.saved, 'backend', UID, 'devops')
+        actual = copy.deepcopy(expected)
+        actual['spec']['params'][0]['value'] = 'all'
+        with self.assertRaises(ValueError):
+            rc.verify_child(actual, expected)
+
+    def test_combined_manifest_contains_exact_images_and_chart_and_one_pr(self):
+        self.record_applications()
+        captured = self.proof()
+        result = rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured)
+        text = self.f.git(self.f.release, 'show', 'release/proposals/'+UID+':'+result['manifest-path'])
+        manifest = yaml.safe_load(text)
+        self.assertEqual({c['component'] for c in manifest['changes']}, {'acl-service','admin-portal','3scale'})
+        self.assertEqual(len(self.f.pr_calls), 1)
+        self.assertEqual(self.f.git(self.f.release, 'rev-parse', 'ocp'), self.f.target)
+        for c in manifest['changes']:
+            if c['type'] == 'application':
+                self.assertEqual(c['imageTag'], '1.0.0-rc.5')
+                self.assertEqual(c['imageDigest'], 'sha256:'+'e'*64)
+        self.assertEqual(rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured), result)
+
+    def test_wrong_application_digest_is_rejected(self):
+        self.record_applications()
+        path = self.f.remotes[self.f.urls['versioning']] / ('environments/preprod/runs/preprod/backend-'+BACK+'.yaml')
+        record = yaml.safe_load(path.read_text())
+        record['images']['acl-service']['digest'] = 'sha256:'+'f'*64
+        path.write_text(yaml.safe_dump(record))
+        repo = path.parents[4]
+        self.f.git(repo, 'add', '.')
+        self.f.git(repo, 'commit', '-qm', 'bad record fixture')
+        with self.assertRaisesRegex(ValueError, 'image differs'):
+            rc.collect_combined(self.config, self.inputs, self.f.target, self.saved['inputsHash'], [], self.proof())
+
+    def test_editing_ocp_during_builds_blocks_proposal(self):
+        captured = self.proof()
+        (self.f.release / 'README.md').write_text('changed during build')
+        self.f.git(self.f.release, 'add', '.')
+        self.f.git(self.f.release, 'commit', '-qm', 'concurrent ocp change')
+        with self.assertRaisesRegex(ValueError, 'ocp branch changed'):
+            rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured)
+
+
+if __name__ == '__main__':
+    unittest.main()

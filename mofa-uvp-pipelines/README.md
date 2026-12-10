@@ -11,6 +11,7 @@ Pipelines, integrated with Azure DevOps, OpenShift GitOps, Quay, RHACS and RHTAS
 | config/application-build | MOFA values, build examples, NuGet configuration and operating guides |
 | config/application-promotion | Promotion examples and Argo root Application configuration |
 | config/3scale | Opt-in R2 3scale validation/publication trial and prerequisites |
+| config/release | ocp selections and combined BE/FE/Foundation trial instructions |
 | tests | Automated checks and application-value test fixtures |
 | scripts | Repository validation commands |
 
@@ -31,6 +32,14 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-keycloak-build | Build, scan and sign the custom Keycloak image |
 | application-foundation-ci | Validate, package and publish a selected Foundation Helm chart |
 | application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
+| application-release-prepare | Propose a manifest from completed 3scale artifacts |
+| application-release-candidate | Start selected BE, FE and 3scale work together from ocp inputs, then one approval PR |
+| application-release-candidate-workflow | Timed coordinator worker; follow its results for the combined PR |
+
+For the combined initial trial, edit `UnifiedVisa-Releases/ocp/release-inputs.yaml`,
+then start `application-release-candidate` with the product base-version. See
+[the selection table and run instructions](config/release/README.md). Existing BE/FE
+GitOps updates remain part of those builds before the resulting approval PR.
 
 The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
 result identifies the child fanout run; follow that run for the actual build result.
@@ -46,7 +55,8 @@ Repositories are under `https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform
 | Preprod GitOps | argocd | pre-production | pre-production/apps/backend.yaml and frontend.yaml |
 | PROD GitOps | argocd | production | production/apps/backend.yaml and frontend.yaml |
 | Manual DR GitOps | argocd | dr | dr/apps/backend.yaml and frontend.yaml |
-| Version records | uvisa-versioning | master | environments/preprod/ |
+| Version records | uvisa-versioning | master | environments/preprod/, foundation/, releases/ |
+| Release inputs and manifest PRs | UnifiedVisa-Releases | ocp | release-inputs.yaml, releases/<candidate>/release.yaml |
 
 Active conflict-free PR-created/source-updated events targeting preprod select
 services through catalog paths. Shared-path changes select all enabled services.

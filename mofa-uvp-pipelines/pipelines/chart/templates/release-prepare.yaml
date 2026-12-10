@@ -16,14 +16,30 @@ data:
 {{ .Files.Get "files/release_prepare.py" | indent 4 }}
   foundation_versioning.py: |
 {{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
+  release_candidate.py: |
+{{ .Files.Get "files/release_candidate.py" | indent 4 }}
   release-inputs.yaml: |
+    # Edit this file in UnifiedVisa-Releases, branch ocp.
+    # Set enabled false to skip a section. Only listed services are built.
+    # Branches, credentials, storage, SHAs and digests are captured/configured automatically.
     release:
       type: normal
       initialBaseline: true
       databaseDependency: false
-    changes:
-      - type: application-foundation
-        component: 3scale
+
+    components:
+      backend:
+        enabled: true
+        services:
+          - acl-service
+      frontend:
+        enabled: true
+        services:
+          - admin-portal
+      foundation:
+        enabled: true
+        components:
+          - 3scale
   config.yaml: |
     repository: {{ .Values.releasePreparation.repository | quote }}
     revision: {{ .Values.releasePreparation.revision | quote }}
@@ -34,6 +50,33 @@ data:
       repository: {{ .Values.versioning.repository | quote }}
       revision: {{ .Values.versioning.revision | quote }}
       directory: {{ .Values.foundationVersioning.directory | quote }}
+    environment: {{ .Values.releasePreparation.environment | quote }}
+    serviceAccount: {{ .Values.serviceAccount.name | quote }}
+    foundationWorkspaceSize: {{ .Values.threeScaleCi.workspaceSize | quote }}
+    applicationVersioning:
+      enabled: {{ .Values.versioning.enabled }}
+      directory: {{ .Values.versioning.directory | quote }}
+      environment: {{ .Values.versioning.environment | quote }}
+    applications:
+{{- range $scope := list "backend" "frontend" }}
+{{- $settings := ternary $.Values.frontendRelease $.Values.backendBuild (eq $scope "frontend") }}
+      {{ $scope }}:
+        enabled: {{ and $.Values.applicationBuild.singleRun $settings.enabled $settings.dispatch.enabled }}
+        sourceRepository: {{ $settings.sourceUrl | quote }}
+        sourceRevision: {{ $settings.sourceRevision | quote }}
+        env: {{ $settings.env | quote }}
+        imageRepository: {{ $settings.imageRepository | quote }}
+        services:
+{{- range $service := ($.Files.Get (printf "files/%s-services.json" $scope) | fromJsonArray) }}
+{{- if or (empty $settings.selectedServices) (has $service.name $settings.selectedServices) }}
+          - {{ $service.name }}
+{{- end }}
+{{- end }}
+        gitops:
+          repository: {{ $settings.dispatch.gitops.repository | quote }}
+          branch: {{ $settings.dispatch.gitops.revision | quote }}
+          file: {{ $settings.dispatch.gitops.valuesFile | quote }}
+{{- end }}
     threeScale:
       sourceRepository: {{ .Values.threeScaleCi.sourceRepository | quote }}
       sourceRevision: {{ .Values.threeScaleCi.sourceRevision | quote }}

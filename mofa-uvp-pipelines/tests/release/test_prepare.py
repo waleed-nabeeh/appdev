@@ -33,7 +33,8 @@ class PrepareTest(unittest.TestCase):
             (repo / 'README.md').write_text('preserve ' + key)
             self.git(repo, 'add', '.')
             self.git(repo, 'commit', '-qm', 'seed')
-        self.inputs = yaml.safe_load((ROOT / 'config/release/seed/release-inputs.yaml').read_text())
+        self.inputs = {'release': {'type': 'normal', 'initialBaseline': True, 'databaseDependency': False},
+                       'changes': [{'type': 'application-foundation', 'component': '3scale'}]}
         self.release = self.remotes[self.urls['release']]
         (self.release / 'release-inputs.yaml').write_text(yaml.safe_dump(self.inputs))
         self.git(self.release, 'add', '.')
@@ -117,8 +118,9 @@ class PrepareTest(unittest.TestCase):
     def test_readme_only_repository_seeds_inputs_in_proposal(self):
         self.git(self.release, 'rm', 'release-inputs.yaml')
         self.git(self.release, 'commit', '-qm', 'README only fixture')
-        result = rp.prepare(self.config, '2.0.0', 'seed-run', self.API,
-                            ROOT / 'config/release/seed/release-inputs.yaml')
+        seed = self.root / 'foundation-seed.yaml'
+        seed.write_text(yaml.safe_dump(self.inputs))
+        result = rp.prepare(self.config, '2.0.0', 'seed-run', self.API, seed)
         self.assertFalse((self.release / 'release-inputs.yaml').exists())
         proposed = self.git(self.release, 'show', 'release/proposals/seed-run:release-inputs.yaml')
         self.assertEqual(yaml.safe_load(proposed), self.inputs)

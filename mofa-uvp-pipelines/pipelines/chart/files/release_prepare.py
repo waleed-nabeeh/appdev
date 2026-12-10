@@ -86,8 +86,8 @@ class Azure:
         require(len(existing) <= 1, 'Multiple active release PRs for the same proposal')
         pr = existing[0] if existing else self.call('POST', '/pullrequests', {
             'sourceRefName': source, 'targetRefName': target,
-            'title': 'Release ' + version + ' - initial Foundation trial',
-            'description': 'Review ' + manifest_path + '. Exact chart digest and configuration/source revisions are captured. '
+            'title': 'Release ' + version + ' - initial trial',
+            'description': 'Review ' + manifest_path + '. Exact image/chart digests and configuration/source revisions are captured. '
                            'This PR does not deploy, approve itself or bypass branch policies. Database work remains external.',
             'reviewers': [{'id': reviewer} for reviewer in reviewers]})
         require(pr.get('sourceRefName') == source and pr.get('targetRefName') == target
@@ -124,16 +124,38 @@ def transport(repository, revision):
     return Catalog({'repository': repository, 'revision': revision, 'directory': 'foundation'})
 
 
-def collect(config, inputs, input_commit, input_hash, database_scripts=None):
+def selection(inputs):
+    """Normalize the editable three-section input and retain old changes inputs."""
+    if 'components' not in inputs:
+        return inputs.get('changes', [])
+    require('changes' not in inputs, 'Use components or legacy changes, not both')
+    groups = inputs['components']
+    require(isinstance(groups, dict) and not set(groups) - {'backend', 'frontend', 'foundation'}, 'Unknown component group')
+    changes = []
+    for scope in ('backend', 'frontend', 'foundation'):
+        group = groups.get(scope, {'enabled': False})
+        require(isinstance(group, dict) and type(group.get('enabled')) is bool, 'Each component group requires enabled: true/false')
+        if not group['enabled']:
+            continue
+        names = group.get('services' if scope != 'foundation' else 'components')
+        require(isinstance(names, list) and names and all(isinstance(n, str) and re.fullmatch(r'[a-z0-9-]+', n) for n in names)
+                and len(set(names)) == len(names), 'Select a nonempty unique component list')
+        changes.extend({'type': 'application-foundation' if scope == 'foundation' else 'application',
+                        'component': name, **({'scope': scope} if scope != 'foundation' else {})} for name in names)
+    require(changes, 'Enable at least one component group')
+    return changes
+
+
+def collect(config, inputs, input_commit, input_hash, database_scripts=None, foundation_run=None):
     release = inputs.get('release', {})
     database_scripts = database_scripts or []
     require(release.get('initialBaseline') is True, 'This increment requires explicit initialBaseline: true; production-delta handling is not enabled')
     require(release.get('type', 'normal') == 'normal', 'Hotfix preparation is not enabled')
     require(type(release.get('databaseDependency', False)) is bool, 'databaseDependency must be a boolean')
-    changes = inputs.get('changes')
+    changes = selection(inputs)
     require(isinstance(changes, list) and len(changes) == 1 and
             changes[0].get('type') == 'application-foundation' and changes[0].get('component') == '3scale',
-            'Initial preparation supports exactly the confirmed 3scale Foundation component; application mappings are not enabled')
+            'Use application-release-candidate for combined BE/FE/Foundation selections')
     c = config['threeScale']
     foundation = Catalog(config['foundationVersioning'])
     with tempfile.TemporaryDirectory(prefix='release-foundation-') as directory:
@@ -142,6 +164,11 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None):
         gitops = transport(c['gitopsRepository'], c['branch'])
         with tempfile.TemporaryDirectory(prefix='release-gitops-') as checkout:
             checkout = gitops.checkout(Path(checkout))
+            if foundation_run:
+                expected = foundation_run['gitopsCommit']
+                require(re.fullmatch(r'[0-9a-f]{40}', expected), 'Invalid completed Foundation GitOps commit')
+                gitops.git(checkout, 'fetch', '--depth', '1', 'origin', expected)
+                gitops.git(checkout, 'checkout', '--detach', 'FETCH_HEAD')
             gitops_commit = gitops.git(checkout, 'rev-parse', 'HEAD').stdout.strip()
             snapshot = read_yaml(foundation.path(repo, configuration_key(c, gitops_commit)), label='3scale configuration record')
             require(snapshot.get('status') == 'gitops-updated', 'Configuration publication has not completed')
@@ -155,12 +182,17 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None):
         require(all(published[k] == reference[k] for k in ('chart', 'registry', 'version', 'digest')), 'Chart and configuration records differ')
         require(snapshot.get('sourceRepository') == c['sourceRepository'] and
                 re.fullmatch(r'[0-9a-f]{40}', snapshot.get('sourceCommit', '')), 'Configuration source provenance is missing; upgrade and rerun 3scale publication first')
-        source = transport(c['sourceRepository'], c['sourceRevision'])
-        with tempfile.TemporaryDirectory(prefix='release-source-') as directory:
-            head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,
-                              'refs/heads/' + c['sourceRevision']).stdout.split()
-            require(len(head) == 2 and head[0] == snapshot['sourceCommit'],
-                    'Source branch moved since the recorded configuration; run 3scale publication before release preparation')
+        if foundation_run:
+            require(snapshot['sourceCommit'] == foundation_run['sourceCommit'] and
+                    reference['digest'] == foundation_run['chartDigest'] and reference['version'] == foundation_run['chartVersion'],
+                    'Foundation evidence differs from the completed child run')
+        else:
+            source = transport(c['sourceRepository'], c['sourceRevision'])
+            with tempfile.TemporaryDirectory(prefix='release-source-') as directory:
+                head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,
+                                  'refs/heads/' + c['sourceRevision']).stdout.split()
+                require(len(head) == 2 and head[0] == snapshot['sourceCommit'],
+                        'Source branch moved since the recorded configuration; run 3scale publication before release preparation')
         change = {'type': 'application-foundation', 'component': '3scale', 'chartVersion': reference['version'],
                   'chartDigest': reference['digest'], 'chart': reference['chart'], 'registry': reference['registry'],
                   'source': {'repository': c['sourceRepository'], 'branch': c['sourceRevision'], 'commit': snapshot['sourceCommit']},
@@ -175,7 +207,7 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None):
             'changes': [change]}
 
 
-def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml')):
+def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml'), captured=None):
     require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version),
             'Enter the agreed product base-version as X.Y.Z; no product version is assumed')
     require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', run_id), 'Invalid PipelineRun identity')
@@ -183,12 +215,14 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
     require(config['revision'] == 'ocp', 'Release preparation is restricted to the ocp trial branch')
     release_store = ReleaseCatalog({**config['foundationVersioning'], 'directory': 'releases'})
     release_git = transport(config['repository'], config['revision'])
-    request_identity = fingerprint({'config': config, 'baseVersion': base_version})
+    request_identity = fingerprint({'config': config, 'baseVersion': base_version, **({'captured': captured} if captured else {})})
     existing = release_store.request(run_id)
     with tempfile.TemporaryDirectory(prefix='release-proposal-') as directory:
         repo = release_git.checkout(Path(directory))
         target_commit = release_git.git(repo, 'rev-parse', 'HEAD').stdout.strip()
         inputs_path = safe_path(repo, config['inputsFile'])
+        if captured:
+            require(target_commit == captured['inputsCommit'], 'Release ocp branch changed during builds; retain the successful child runs and review the input change')
         if existing:
             manifest = existing['manifest']
             require(manifest['preparation']['requestIdentity'] == request_identity, 'Existing run belongs to different preparation settings')
@@ -199,7 +233,12 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
                 inputs_path.write_text(seed_path.read_text())
             inputs = read_yaml(inputs_path)
             scripts = release_git.git(repo, 'ls-files', '--', '*.sql', '*.SQL').stdout.splitlines()
-            manifest = collect(config, inputs, target_commit, fingerprint(inputs), scripts)
+            if captured:
+                require(fingerprint(inputs) == captured['inputsHash'], 'Release selections changed during builds')
+                from release_candidate import collect_combined
+                manifest = collect_combined(config, inputs, target_commit, fingerprint(inputs), scripts, captured)
+            else:
+                manifest = collect(config, inputs, target_commit, fingerprint(inputs), scripts)
             manifest['preparation'] = {'runId': run_id, 'requestIdentity': request_identity, 'createdAt': datetime.now(timezone.utc).isoformat()}
             manifest = release_store.reserve(run_id, base_version, manifest)['manifest']
         # Recreate a missing seed deterministically on task retry without replacing existing inputs.

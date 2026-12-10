@@ -1,0 +1,247 @@
+"""Coordinate existing trial pipelines, then propose one pinned release manifest."""
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+import release_prepare as rp
+from foundation_versioning import Catalog, fingerprint, require
+
+
+def validate_selection(config, inputs):
+    require(inputs.get('release', {}).get('initialBaseline') is True and inputs['release'].get('type', 'normal') == 'normal',
+            'Combined coordinator currently supports the explicit initial normal trial')
+    require(type(inputs['release'].get('databaseDependency', False)) is bool, 'databaseDependency must be a boolean')
+    selected = {'backend': [], 'frontend': [], 'foundation': []}
+    for change in rp.selection(inputs):
+        require(isinstance(change, dict), 'Invalid release component entry')
+        scope = 'foundation' if change.get('type') == 'application-foundation' else change.get('scope')
+        require(scope in selected and change.get('type') in ('application', 'application-foundation'), 'Unknown release scope/type')
+        require(scope != 'foundation' or change.get('type') == 'application-foundation', 'Foundation entries require application-foundation type')
+        name = change.get('component')
+        if scope != 'foundation':
+            require(config['applicationVersioning'].get('enabled') and config['applications'][scope].get('enabled'),
+                    'Selected application scope requires its existing single-run build and versioning enabled')
+        allowed = ['3scale'] if scope == 'foundation' else config['applications'][scope]['services']
+        require(name in allowed and name not in selected[scope], 'Unknown, disabled or duplicate release component')
+        selected[scope].append(name)
+    require(any(selected.values()), 'No release components selected')
+    return selected
+
+
+class Cluster:
+    def __init__(self, namespace):
+        self.namespace = namespace
+
+    def get(self, kind, name):
+        result = subprocess.run(['oc', '-n', self.namespace, 'get', kind, name, '-o', 'json', '--ignore-not-found'],
+                                capture_output=True, text=True, timeout=45)
+        require(result.returncode == 0, 'Cannot read coordinator state or child run; check pipeline RBAC/API')
+        return json.loads(result.stdout) if result.stdout.strip() else None
+
+    def create(self, resource):
+        result = subprocess.run(['oc', '-n', self.namespace, 'create', '-f', '-', '-o', 'json'],
+                                input=json.dumps(resource), capture_output=True, text=True, timeout=45)
+        if result.returncode == 0:
+            return json.loads(result.stdout)
+        existing = self.get(resource['kind'], resource['metadata']['name'])
+        require(existing is not None, 'Cannot create coordinator checkpoint or child PipelineRun; inspect quota/RBAC')
+        return existing
+
+
+def results(run):
+    return {r['name']: r['value'] for r in run.get('status', {}).get('results', [])}
+
+
+def outcome(run):
+    return next((c.get('status') for c in run.get('status', {}).get('conditions', []) if c.get('type') == 'Succeeded'), 'Unknown')
+
+
+def checkpoint(config, base_version, run_id, run_name, cluster):
+    require(re.fullmatch(r'[0-9a-f-]{36}', run_id), 'Invalid coordinator PipelineRun UID')
+    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version), 'Supply agreed product base-version X.Y.Z')
+    require(config['revision'] == 'ocp', 'Combined trial reads release inputs only from ocp')
+    key = 'release-candidate-' + run_id
+    identity = fingerprint({'config': config, 'baseVersion': base_version})
+    existing = cluster.get('configmap', key)
+    if existing:
+        saved = json.loads(existing['data']['checkpoint.json'])
+        require(saved['identity'] == identity and existing.get('immutable') is True and
+                any(owner.get('uid') == run_id and owner.get('name') == run_name for owner in existing.get('metadata', {}).get('ownerReferences', [])),
+                'Existing coordinator checkpoint differs')
+        return saved
+    release = rp.transport(config['repository'], config['revision'])
+    with tempfile.TemporaryDirectory(prefix='candidate-inputs-') as directory:
+        repo = release.checkout(Path(directory))
+        # Combined selections must already be committed on ocp, so they can be reviewed before running.
+        inputs = rp.read_yaml(rp.safe_path(repo, config['inputsFile']), label='ocp release-inputs.yaml')
+        selected = validate_selection(config, inputs)
+        saved = {'identity': identity, 'inputsCommit': release.git(repo, 'rev-parse', 'HEAD').stdout.strip(),
+                 'inputsHash': fingerprint(inputs), 'selected': selected, 'sources': {}}
+    for scope, names in selected.items():
+        if not names:
+            continue
+        settings = config['threeScale'] if scope == 'foundation' else config['applications'][scope]
+        url = settings['sourceRepository']
+        branch = settings['sourceRevision']
+        source = rp.transport(url, branch)
+        with tempfile.TemporaryDirectory(prefix='candidate-source-') as directory:
+            head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url, 'refs/heads/' + branch).stdout.split()
+        require(len(head) == 2 and re.fullmatch(r'[0-9a-f]{40}', head[0]), 'Cannot capture selected source branch')
+        saved['sources'][scope] = {'commit': head[0], 'repository': url, 'branch': branch}
+    resource = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': key, 'namespace': cluster.namespace,
+                'labels': {'app.kubernetes.io/part-of': 'release-candidate'},
+                'ownerReferences': [{'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun', 'name': run_name, 'uid': run_id}]},
+                'immutable': True, 'data': {'checkpoint.json': json.dumps(saved, sort_keys=True)}}
+    actual = cluster.create(resource)
+    require(actual.get('immutable') is True and actual['data'] == resource['data'], 'Competing coordinator checkpoint differs')
+    return saved
+
+
+def child_spec(config, saved, scope, run_id, namespace):
+    source = saved['sources'][scope]
+    names = saved['selected'][scope]
+    if scope == 'foundation':
+        pipeline = 'application-3scale-ci'
+        params = {'environment': config['environment'], 'source-revision': source['branch'], 'source-commit': source['commit'],
+                  'mode': 'publish', 'sync-argocd': 'false', 'first-deployment': 'false'}
+        workspaces = [{'name': 'source', 'volumeClaimTemplate': {'spec': {'accessModes': ['ReadWriteOnce'],
+                      'resources': {'requests': {'storage': config['foundationWorkspaceSize']}}}}},
+                      {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
+                      {'name': 'registry-auth', 'secret': {'secretName': 'registry-auth'}}]
+    else:
+        pipeline = 'application-' + scope + '-build'
+        params = {'services': ','.join(names), 'source-url': source['repository'], 'source-revision': source['branch'],
+                  'source-commit': source['commit'], 'selection-mode': 'manual', 'env': config['applications'][scope]['env']}
+        workspaces = []
+    spec = {'pipelineRef': {'name': pipeline}, 'params': [{'name': k, 'value': v} for k, v in params.items()],
+            'taskRunTemplate': {'serviceAccountName': config['serviceAccount']}, 'timeouts': {'pipeline': '4h0m0s'}}
+    if workspaces:
+        spec['workspaces'] = workspaces
+    return {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun', 'metadata': {
+        'name': 'release-' + scope + '-' + run_id.replace('-', '')[:20], 'namespace': namespace,
+        'labels': {'customer.mofa.gov.sa/release-run': run_id},
+        'annotations': {'customer.mofa.gov.sa/release-inputs': saved['inputsHash']}}, 'spec': spec}
+
+
+def verify_child(actual, expected):
+    require(actual['metadata'].get('labels', {}).get('customer.mofa.gov.sa/release-run') ==
+            expected['metadata']['labels']['customer.mofa.gov.sa/release-run'] and
+            actual['metadata'].get('annotations', {}).get('customer.mofa.gov.sa/release-inputs') ==
+            expected['metadata']['annotations']['customer.mofa.gov.sa/release-inputs'] and
+            actual['spec'].get('pipelineRef') == expected['spec']['pipelineRef'] and
+            actual['spec'].get('params') == expected['spec']['params'] and
+            actual['spec'].get('taskRunTemplate', {}).get('serviceAccountName') == expected['spec']['taskRunTemplate']['serviceAccountName'],
+            'Existing child PipelineRun differs from pinned release selections')
+
+
+def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monotonic):
+    expected = {scope: child_spec(config, saved, scope, run_id, cluster.namespace)
+                for scope, names in saved['selected'].items() if names}
+    for scope, child in expected.items():
+        verify_child(cluster.create(child), child)
+        print('Started/reused ' + scope + ': ' + child['metadata']['name'], flush=True)
+    deadline = clock() + config.get('waitSeconds', 15000)
+    completed = {}
+    while len(completed) < len(expected):
+        require(clock() < deadline, 'Timed out waiting for selected pipelines; inspect child runs before restarting')
+        for scope, child in expected.items():
+            if scope in completed:
+                continue
+            run = cluster.get('pipelinerun', child['metadata']['name'])
+            require(run is not None, 'A selected child PipelineRun disappeared')
+            verify_child(run, child)
+            require(outcome(run) != 'False', 'Selected ' + scope + ' run failed: ' + child['metadata']['name'] + '; no approval PR created')
+            if outcome(run) != 'True':
+                continue
+            if scope == 'foundation':
+                values = results(run)
+                require(values.get('source-commit') == saved['sources'][scope]['commit'], 'Foundation source result differs from captured source')
+                completed[scope] = {'runName': run['metadata']['name'], 'runId': run['metadata']['uid'],
+                    **{key: values[name] for key, name in (('sourceCommit', 'source-commit'), ('gitopsCommit', 'gitops-commit'),
+                      ('chartVersion', 'chart-version'), ('chartDigest', 'chart-digest'))}}
+            else:
+                child_name = results(run).get('build-pipeline-run')
+                require(isinstance(child_name, str) and re.fullmatch(r'[a-z0-9-]+', child_name), 'Launcher omitted its actual build run')
+                fanout = cluster.get('pipelinerun', child_name)
+                require(fanout is not None and fanout['metadata'].get('labels', {}).get('customer.mofa.gov.sa/dispatch-uid') == run['metadata']['uid'] and
+                        fanout['metadata'].get('annotations', {}).get('customer.mofa.gov.sa/source-commit') == saved['sources'][scope]['commit'],
+                        'Actual build run does not belong to this pinned launcher')
+                require(outcome(fanout) != 'False', 'Actual ' + scope + ' build failed: ' + child_name + '; no approval PR created')
+                if outcome(fanout) == 'True':
+                    completed[scope] = {'runName': child_name, 'runId': fanout['metadata']['uid']}
+            if scope in completed:
+                print(scope + ' actual run passed: ' + completed[scope]['runName'], flush=True)
+        if len(completed) < len(expected):
+            sleep(10)
+    print('All selected actual pipelines passed; collecting one combined manifest', flush=True)
+    return {'inputsCommit': saved['inputsCommit'], 'inputsHash': saved['inputsHash'],
+            'selected': saved['selected'], 'sources': saved['sources'], 'runs': completed}
+
+
+def collect_combined(config, inputs, input_commit, input_hash, scripts, captured):
+    selected = validate_selection(config, inputs)
+    require(selected == captured['selected'] and set(captured['runs']) == {k for k, v in selected.items() if v}, 'Completed runs do not match release selection')
+    if selected['foundation']:
+        initial = {'release': inputs['release'], 'changes': [{'type': 'application-foundation', 'component': '3scale'}]}
+        manifest = rp.collect(config, initial, input_commit, input_hash, scripts, captured['runs']['foundation'])
+    else:
+        manifest = {'schemaVersion': 1, 'release': {'type': 'normal', 'initialBaseline': True,
+                    'databaseDependency': inputs['release'].get('databaseDependency', False) or bool(scripts), 'databaseScripts': scripts},
+                    'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': input_commit,
+                               'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
+    store = Catalog(config['foundationVersioning'])
+    with tempfile.TemporaryDirectory(prefix='candidate-evidence-') as directory:
+        repo = store.checkout(Path(directory))
+        manifest['evidence']['applicationVersioningCommit'] = store.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        manifest['evidence']['versioningRepository'] = config['foundationVersioning']['repository']
+        for scope in ('backend', 'frontend'):
+            if not selected[scope]:
+                continue
+            run = captured['runs'][scope]
+            require(re.fullmatch(r'[0-9a-f-]{36}', run['runId']) and re.fullmatch(r'[a-z0-9-]+', run['runName']), 'Invalid completed application run identity')
+            settings = config['applications'][scope]
+            path = config['applicationVersioning']['directory'] + '/runs/' + config['applicationVersioning']['environment'] + '/' + scope + '-' + run['runId'] + '.yaml'
+            record = rp.read_yaml(rp.safe_path(repo, path), label='Completed ' + scope + ' versioning record')
+            source = captured['sources'][scope]
+            require(record.get('status') == 'gitops-updated' and record.get('runId') == run['runId'] and record.get('runName') == run['runName'] and
+                    record.get('scope') == scope and record.get('environment') == config['applicationVersioning']['environment'] and
+                    record.get('sourceCommit') == source['commit'] and record.get('sourceUrl') == source['repository'] and
+                    record.get('sourceRevision') == source['branch'] and record.get('buildEnvironment') == settings['env'] and
+                    set(record.get('selected', [])) == set(selected[scope]) and re.fullmatch(r'[0-9a-f]{40}', record.get('gitopsCommit', '')),
+                    'Application completion record differs from the selected successful run')
+            require(set(record.get('images', {})) == set(selected[scope]), 'Application artifact count differs from selection')
+            for service in selected[scope]:
+                image = record['images'][service]
+                require(image['repository'] == settings['imageRepository'] + '/' + service and
+                        re.fullmatch(r'sha256:[0-9a-f]{64}', image.get('digest', '')) and
+                        image.get('tag') == record['versions'][service]['version'] and
+                        image.get('image') == image['repository'] + '@' + image['digest'], 'Application image differs from its version reservation')
+                manifest['changes'].append({'type': 'application', 'scope': scope, 'component': service,
+                    'imageTag': image['tag'], 'imageDigest': image['digest'], 'imageRepository': image['repository'],
+                    'source': copy.deepcopy(source), 'build': {**run, 'versioningRecord': path},
+                    'configuration': {**settings['gitops'], 'commit': record['gitopsCommit']}})
+    return manifest
+
+
+def main():
+    config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
+    cluster = Cluster(os.environ['RUN_NAMESPACE'])
+    saved = checkpoint(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster)
+    captured = build_all(config, saved, os.environ['RUN_ID'], cluster)
+    result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], captured=captured)
+    for name, value in result.items():
+        (Path('/tekton/results') / name).write_text(value)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print('Release candidate failed: ' + (str(error) if isinstance(error, ValueError) else
+              'inspect selected child runs, repository access, API connectivity and CA trust'), flush=True)
+        raise SystemExit(1)

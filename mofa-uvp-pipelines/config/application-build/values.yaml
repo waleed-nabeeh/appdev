@@ -265,3 +265,7 @@ foundationVersioning:
 
 releasePreparation:
   enabled: true
+
+# One trial run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
+releaseCandidate:
+  enabled: true

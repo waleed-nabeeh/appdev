@@ -1,15 +1,88 @@
-# Initial Foundation release preparation
+# Combined BE, FE and Foundation trial — UnifiedVisa-Releases/ocp
 
-`application-release-prepare` generates the first 3scale Foundation release manifest
-and an Azure approval PR targeting **UnifiedVisa-Releases/ocp**. This increment is
-explicitly an **initial trial**, as confirmed by the customer. It stops at the PR;
-merged-approval verification, BE/FE release builds, deployment and production/DR
-promotion remain separate implementation work. Existing Foundation publication
-pipelines and their console inputs remain available.
+Edit **release-inputs.yaml on the ocp branch** to select the work. Then start
+**application-release-candidate** once in the OpenShift devops console. Enter only
+**base-version**, the agreed product X.Y.Z. Do not enter source SHAs, chart digests,
+image tags, Secret bindings or PVCs.
 
-## Install and run
+This is the customer-approved initial trial: use the existing BE/FE **preprod**
+sources, prepare all selected artifacts together, then create one approval PR.
+It is not yet the V1.3 approval-before-deployment release execution flow. Existing
+BE/FE build pipelines retain their configured GitOps updates to argocd/pre-production;
+3scale retains its isolated 3scale-gitops/ocp-preprod update. Existing Argo automation
+watching those application branches can still reconcile them. This coordinator does
+not change those policies; the 3scale Argo integration remains disabled.
 
-Wait for the current 3scale run to finish before upgrading its shared ConfigMaps.
+## 1. Put the input file on ocp
+
+Pull appdev/develop first. From the customer bastion, use the existing
+UnifiedVisa-Releases checkout. If it is not checked out yet:
+
+```bash
+git clone --branch ocp \
+  https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases \
+  ~/UnifiedVisa-Releases
+```
+
+In a clean checkout on ocp:
+
+```bash
+cd ~/UnifiedVisa-Releases
+git pull --ff-only origin ocp
+cp ~/appdev/mofa-uvp-pipelines/config/release/seed/release-inputs.yaml release-inputs.yaml
+```
+
+Edit that file as required, then review and commit **only** the selected inputs:
+
+```bash
+git diff -- release-inputs.yaml
+git add release-inputs.yaml
+git commit -m "Select initial combined BE FE and Foundation trial"
+git push origin ocp
+```
+
+The ready-to-copy [input template](seed/release-inputs.yaml) contains:
+
+```yaml
+release:
+  type: normal
+  initialBaseline: true
+  databaseDependency: false
+
+components:
+  backend:
+    enabled: true
+    services:
+      - acl-service
+  frontend:
+    enabled: true
+    services:
+      - admin-portal
+  foundation:
+    enabled: true
+    components:
+      - 3scale
+```
+
+| What to change | Meaning |
+| --- | --- |
+| backend.enabled | true starts the backend build entry; false skips it |
+| backend.services | Only these backend services are built |
+| frontend.enabled | true starts the frontend build entry; false skips it |
+| frontend.services | Select admin-portal, applicant-portal and/or operational-portal |
+| foundation.enabled | true starts the 3scale pipeline; false skips Foundation |
+| foundation.components | 3scale is the currently integrated Foundation component |
+| release.databaseDependency | Declare external database preparation; tracked SQL files also set the generated flag |
+
+At least one group must be enabled. Selected names must be in the installed build
+catalog. Unknown/disabled/duplicate services fail before any child is started.
+Backend names are listed in [the existing catalog](../../pipelines/chart/files/backend-services.json).
+To build another service, add its name as another YAML list item. Keep unused
+selections in a disabled group if useful. Do not specify all as a service name.
+
+## 2. Install the coordinator
+
+Wait for active runs using these shared ConfigMaps to finish before Helm upgrade.
 
 ```bash
 cd ~/appdev
@@ -19,78 +92,83 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
 ```
 
-1. Run `application-3scale-run` once with `environment=preprod`, `source-revision=dev`
-   after this upgrade. Follow its child through `record-configuration`. This records
-   configuration source provenance needed by manifest generation, including values-only
-   changes. Older `b7566aa` snapshots deliberately fail manifest preparation until refreshed;
-   do not manually fill missing source SHAs. A metadata-only refresh may create an empty
-   GitOps commit to distinguish provenance while retaining the same generated files/chart.
-2. In the `devops` console, start **application-release-prepare**. Enter only
-   **base-version**, the agreed product `X.Y.Z`. The product version is not inferred
-   from a chart version or existing service counters. The pipeline allocates the next
-   `X.Y.Z-rc.N` without requiring a source SHA, mode, PVC or Secret selection.
-3. Open the PR URL from the PipelineRun results/logs. Review the exact chart digest,
-   source/configuration commits, generated-file hashes, and database dependency flag.
-   The proposal contains **releases/X.Y.Z-rc.N/release.yaml**. The manifest becomes
-   part of `ocp` only after the PR is reviewed and merged by release management.
+All settings remain in the same application-build values file. The coordinator
+reuses existing source URLs, allowed service lists, task images, storage settings,
+versioning repository, service account and Secrets. It does not edit BE/FE build
+Pipeline definitions or change their application version counters.
 
-If the Release repository still contains only its README, the first proposal also
-includes `release-inputs.yaml` seeded from the initial 3scale selection. Existing inputs
-and README files are preserved. If an earlier input draft already exists, update it
-to [the current seed](seed/release-inputs.yaml), explicitly including `initialBaseline: true`.
-No manual Azure checkout or seed commit is required for a README-only repository.
+| Scope | Existing entry/worker reused | Source | Existing GitOps target |
+| --- | --- | --- | --- |
+| Backend | application-backend-build, then its actual fanout | preprod | argocd/pre-production, pre-production/apps/backend.yaml |
+| Frontend | application-frontend-build, then its actual fanout | preprod | argocd/pre-production, pre-production/apps/frontend.yaml |
+| Foundation | application-3scale-ci | dev | 3scale-gitops/ocp-preprod, envs/preprod |
 
-## What the pipeline captures
+The existing BE/FE build environment remains dev as configured in application-build
+values; this coordinator does not change the build configuration merely because the
+source branch is preprod. A branch/build-environment change belongs in those existing
+values, not in the Release input file.
 
-- Release inputs at an exact `ocp` commit, plus their parsed-content SHA-256. For the
-  first seed, the target commit is the input base and the seed itself is included in
-  the proposal commit; its hash is recorded in the manifest.
-- The current `3scale-gitops/ocp-preprod` commit and its successful central configuration
-  record. Generated values/OpenAPI/Vault inventory hashes must match exactly.
-- The immutable chart version and OCI digest from `uvisa-versioning/master`, the
-  original chart source commit, and the separate source commit that generated the
-  selected configuration. The configured source `dev` branch must still match that
-  recorded configuration source; otherwise run the full 3scale publication flow for the current source first.
-- An explicit empty production baseline for this initial release. Later production
-  delta calculation and hotfix preparation are rejected, not silently treated as initial.
-- The declared database dependency flag. Tracked `.sql`/`.SQL` files in the Release
-  repository also set the generated flag. SQL is never executed by preparation.
+## 3. Start once from the console
 
-Only the confirmed single 3scale Foundation selection is currently accepted.
-Application components fail before reservation/PR creation until Test branch mappings
-and approved execution wiring are implemented. Foundation charts are reused, not rebuilt.
-The trial GitOps branch must remain unwatched by a live automated Argo Application;
-Argo integration remains disabled in the shared values.
+1. In devops, start **application-release-candidate** with the agreed **base-version**.
+2. Open its **pipeline-run** result: the child **application-release-candidate-workflow**.
+   The launcher succeeding means only that this worker was created.
+3. Follow the worker's logs. It prints the selected child run names. BE/FE launchers
+   are followed through their actual fanout builds; launcher success alone is insufficient.
+4. After all selected actual pipelines succeed, open **pull-request-url** in the worker
+   results. The PR targets UnifiedVisa-Releases/ocp and contains
+   **releases/X.Y.Z-rc.N/release.yaml**, covering only the selected changes.
 
-## Records, retries and permissions
+The worker gets a five-hour PipelineRun timeout automatically. Selected scopes start
+before waiting for completion, and existing build concurrency/storage controls apply.
+No manual source pinning or separate 3scale validation/publication run is required for
+this entry point; its fresh 3scale child performs the full existing flow.
 
-The same versioning repository contains isolated product proposal records under
-`releases/requests/<PipelineRun-UID>.yaml` and
-`releases/candidates/<X.Y.Z>/<N>.yaml`. Existing `foundation/` records and BE/FE counters
-are untouched. Reservations are non-force Git writes with contention handling. Failed
-runs can leave reserved numbers; do not reset/reuse them. Retrying the same task/run
-reuses its immutable reservation, manifest, proposal branch and active PR. A new
-PipelineRun intentionally requests a new candidate.
+Keep ocp unchanged while a combined run is active. Changing its commit during builds
+blocks proposal creation instead of silently mixing new selections with old artifacts.
+A failed selected child blocks the approval PR. Other children may still be running;
+inspect them rather than assuming the coordinator cancelled them.
 
-The pipeline pushes only `release/proposals/<PipelineRun-UID>` in UnifiedVisa-Releases,
-then creates a PR targeting `ocp`; it never pushes directly to `ocp`, sets reviewer votes,
-enables auto-complete or merges. The existing `git-credentials` Secret is reused with
-repository-scoped Basic authentication, as in the working Git transport. It requires:
+## What goes into the one manifest
 
-- Read and contribute access to `uvisa-versioning/master`.
-- Read source dev and GitOps ocp-preprod.
-- Read, create proposal branches and create PRs in UnifiedVisa-Releases.
+- The exact ocp input commit and parsed-input SHA-256.
+- The BE/FE source preprod commits captured before launching, selected service names,
+  actual successful fanout names/UIDs, per-service image tags/digests and GitOps commits.
+  Evidence comes from the exact completed versioning run records, not a mutable latest
+  product snapshot or an image tag lookup.
+- The exact 3scale source commit, published chart version/digest and the generated
+  configuration commit/file hashes returned by this coordinator's successful child.
+  Foundation charts are reused by manifest preparation; it never repackages them.
+- The declared/detected database dependency. SQL is never executed here.
+- A new product X.Y.Z-rc.N reservation under uvisa-versioning/master releases/, separate
+  from existing service counters and the foundation/ artifact catalog.
 
-Configure the required reviewer/approval policy on the Azure `ocp` branch. Optional
-explicit reviewer identity IDs can be set in `releasePreparation.reviewers` within
-the same application-build values; the empty default leaves assignment to the Azure
-branch policy/release manager. Preparation does not enforce approval itself, because
-it has no execution stage. The later execution gate must verify the exact merged PR,
-manifest revision and required approval/policies before acting.
+A non-secret immutable checkpoint ConfigMap pins inputs/sources per worker UID. A task
+retry reuses that checkpoint and deterministic child run names; it does not start duplicate
+builds. The checkpoint is owned by the worker PipelineRun for normal pruning. Existing
+child builds have independent lifetimes. A new manual run intentionally starts fresh work.
+Completed candidate reservations and proposal retries retain their established immutability.
 
-REST uses the existing Azure API version **6.0**. References:
-[Azure PR API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-6.0),
-[filtered PR lookup](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests?view=azure-devops-rest-6.0),
-[Git non-fast-forward protection](https://git-scm.com/docs/git-push#_note_about_fast_forwards).
-Local tests mock Azure REST; customer API compatibility, policies, permissions and CA
-trust still require the first customer run.
+The pipeline pushes only a proposal branch in the Release repository, creates/reuses its
+active PR and stops. It never votes, enables auto-complete or merges. Configure Azure ocp
+reviewer/approval policies; optional reviewer identity IDs stay in releasePreparation.reviewers.
+Post-merge execution/approval verification, Test-based normal releases, hotfix/production
+baseline handling and production/DR promotion remain separate work.
+
+## Foundation-only preparation remains available
+
+application-release-prepare still prepares a proposal from an already completed 3scale
+publication without starting builds. With the grouped input format, disable backend and
+frontend to use it. Existing legacy changes inputs for 3scale remain accepted. For combined
+selections, use application-release-candidate; direct preparation rejects unbuilt applications.
+
+The existing Git Secret needs Release ocp read, proposal branch/PR creation, source reads,
+GitOps access already needed by child pipelines, and uvisa-versioning read/write. The new
+namespaced coordinator role adds only get/create for PipelineRuns and ConfigMaps; it has
+no patch/delete or cluster-wide permissions. No new scanner image or Secret is required.
+
+The Azure repository is internal: this package supplies the input template and automation;
+customer-side execution/push installs inputs on ocp. Local checks do not establish live
+Azure permission, CA trust or cluster success. REST remains version 6.0, as in the existing
+release PR implementation. See [Azure PR API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-6.0)
+and [Tekton PipelineRuns](https://tekton.dev/docs/pipelines/pipelineruns/).

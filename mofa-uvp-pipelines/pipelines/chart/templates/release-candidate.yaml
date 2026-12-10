@@ -1,0 +1,139 @@
+{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release-candidate
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-candidate
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: release-candidate
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-candidate
+spec:
+  description: Start the combined initial trial from UnifiedVisa-Releases/ocp selections. Launches a timed worker; follow that child through builds and one approval PR.
+  params:
+    - name: base-version
+      type: string
+      description: Agreed product X.Y.Z; selections come from release-inputs.yaml on ocp.
+  results:
+    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+  tasks:
+    - name: launch
+      params:
+        - {name: base-version, value: $(params.base-version)}
+      taskSpec:
+        params:
+          - {name: base-version, type: string}
+        results:
+          - name: pipeline-run
+        steps:
+          - name: launch
+            image: {{ .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
+              - {name: RESULT, value: $(results.pipeline-run.path)}
+            script: |
+              #!/usr/bin/env python3
+              import json, os, pathlib, re, subprocess
+              version = os.environ['BASE_VERSION']
+              if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+                  raise SystemExit('Enter agreed product base-version X.Y.Z')
+              uid = os.environ['RUN_ID']
+              if not re.fullmatch(r'[0-9a-f-]{36}', uid):
+                  raise SystemExit('Invalid launcher UID')
+              name = 'release-candidate-' + uid
+              spec = {'pipelineRef': {'name': 'application-release-candidate-workflow'},
+                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'base-version', 'value': version}]}
+              resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                          'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
+                                       'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
+              result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-', '-o', 'json'],
+                                      input=json.dumps(resource), text=True, capture_output=True)
+              if result.returncode:
+                  result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'get', 'pipelinerun', name, '-o', 'json'],
+                                          text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit('Could not start combined release worker; check RBAC/quota')
+              actual = json.loads(result.stdout)
+              if (actual['metadata'].get('labels', {}).get('customer.mofa.gov.sa/launcher') != uid or
+                  actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
+                  raise SystemExit('Existing worker differs from requested inputs')
+              pathlib.Path(os.environ['RESULT']).write_text(name)
+              print('Started/reused worker: ' + name + '. Follow this child through all builds and approval PR creation.')
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-candidate-workflow
+spec:
+  description: Worker for the combined initial trial. Waits for selected actual builds, then proposes one combined manifest; does not approve/merge/deploy after approval.
+  params:
+    - {name: base-version, type: string}
+  results:
+{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+    - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
+{{- end }}
+  tasks:
+    - name: coordinate
+      retries: 1
+      params:
+        - {name: base-version, value: $(params.base-version)}
+      taskSpec:
+        params:
+          - {name: base-version, type: string}
+        results:
+{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+          - name: {{ $name }}
+{{- end }}
+        volumes:
+          - name: configuration
+            configMap: {name: release-prepare-config}
+          - name: git-credentials
+            secret: {secretName: git-credentials}
+        steps:
+          - name: coordinate
+            image: {{ .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAME, value: $(context.pipelineRun.name)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+              - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              cp -R /credentials/git/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+              python3 /configuration/release_candidate.py
+{{- end }}
