@@ -42,7 +42,7 @@ documents.select { |d| d['kind'] == 'Pipeline' }.each do |pipeline|
   end
 end
 
-expected_pipelines = %w[application-backend-build application-backend-build-fanout application-backend-promotion application-frontend-build application-frontend-build-fanout application-frontend-promotion application-keycloak-build application-foundation-ci application-helm-chart-publish application-3scale-ci application-3scale-run application-release-prepare application-release-candidate application-release-candidate-workflow application-release-execute application-release-execute-workflow]
+expected_pipelines = %w[application-backend-build application-backend-build-fanout application-backend-promotion application-frontend-build application-frontend-build-fanout application-frontend-promotion application-keycloak-build application-foundation-ci application-helm-chart-publish application-3scale-ci application-3scale-run application-release-prepare application-release-candidate application-release-candidate-workflow application-release-execute application-release-execute-workflow application-release-resume]
 check(documents.select { |d| d['kind'] == 'Pipeline' }.map { |d| d.dig('metadata', 'name') }.sort == expected_pipelines.sort, 'Install only supported build, promotion and R2 pipelines')
 
 runs = YAML.load_stream(File.read('config/application-build/dispatches.yaml')).compact

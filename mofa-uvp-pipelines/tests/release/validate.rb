@@ -47,13 +47,15 @@ candidate_after = candidate_render(true)
 candidate_before.each { |key, value| check(candidate_after[key] == value, "Candidate altered existing resource #{key}") }
 check((candidate_after.keys - candidate_before.keys).sort == [
   ['Role', 'release-candidate'], ['RoleBinding', 'release-candidate'],
-  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow']].sort, 'Unexpected coordinator resources')
+  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume']].sort, 'Unexpected coordinator resources')
 entry = candidate_after.fetch(['Pipeline', 'application-release-candidate'])['spec']
 worker = candidate_after.fetch(['Pipeline', 'application-release-candidate-workflow'])['spec']
 check(entry['params'].map { |p| p['name'] } == ['base-version'] && !entry.key?('workspaces'), 'Coordinator must require only product version')
 check(worker['tasks'][0]['retries'] == 1, 'Coordinator retry changed')
 role = candidate_after.fetch(['Role', 'release-candidate'])['rules']
-check(role.all? { |rule| rule['verbs'] == %w[get create] } && role.map { |r| r['resources'] } == [['pipelineruns'], ['configmaps']], 'Coordinator RBAC must not patch/delete resources')
+check(role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']},
+               {'apiGroups'=>['tekton.dev'],'resources'=>['taskruns'],'verbs'=>['get']},
+               {'apiGroups'=>[''],'resources'=>['configmaps'],'verbs'=>['get','create']}], 'Coordinator RBAC must only read TaskRuns and never patch/delete resources')
 config = YAML.safe_load(candidate_after.fetch(['ConfigMap', 'release-prepare-config'])['data']['config.yaml'])
 %w[backend frontend].each do |scope|
   check(config.dig('applications', scope, 'sourceRevision') == 'preprod', 'Combined trial must preserve current application sources')
@@ -78,7 +80,8 @@ check(execute['params'].map { |p| p['name'] } == ['pr-id'] && !execute.key?('wor
 plan_step = current.fetch(['Pipeline','application-release-prepare'])['spec']['tasks'][0]['taskSpec']['steps'][0]
 check(plan_step['script'].include?('/configuration/release_lifecycle.py'), 'Prepare must plan rather than build before approval')
 execution_role = current.fetch(['Role','release-execute'])['rules']
-check(execution_role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']}], 'Execution role must not mutate runs or cluster resources')
+check(execution_role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']},
+      {'apiGroups'=>['tekton.dev'],'resources'=>['taskruns'],'verbs'=>['get']}], 'Execution role must not mutate runs or cluster resources')
 config = YAML.safe_load(current.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
 check(config.dig('foundationVersioning','revision') == 'master', 'Keep existing versioning master branch')
 puts 'PASS: approval-first preparation, PR-only execution input, narrow RBAC and preserved master branch'

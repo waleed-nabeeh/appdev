@@ -1,0 +1,61 @@
+{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-resume
+spec:
+  description: Resume an original failed coordinator using its checkpoint and existing child runs. Does not start a fresh set of builds.
+  params:
+    - name: resume-run
+      type: string
+      description: Original failed coordinator worker name; reuse its pinned inputs and child runs.
+  results:
+    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+  tasks:
+    - name: launch
+      params:
+        - {name: resume-run, value: $(params.resume-run)}
+      taskSpec:
+        params:
+          - {name: resume-run, type: string}
+        results:
+          - name: pipeline-run
+        steps:
+          - name: launch
+            image: {{ .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: RESUME_RUN, value: $(params.resume-run)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
+              - {name: RESULT, value: $(results.pipeline-run.path)}
+            script: |
+              #!/usr/bin/env python3
+              import json, os, pathlib, re, subprocess
+              version = os.environ['RESUME_RUN']
+              if not re.fullmatch(r'release-candidate-[0-9a-f-]{36}', version):
+                  raise SystemExit('Enter the original failed release-candidate worker name')
+              uid = os.environ['RUN_ID']
+              if not re.fullmatch(r'[0-9a-f-]{36}', uid):
+                  raise SystemExit('Invalid launcher UID')
+              name = 'release-resume-' + uid
+              spec = {'pipelineRef': {'name': 'application-release-candidate-workflow'},
+                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'resume-run', 'value': version}]}
+              resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                          'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
+                                       'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
+              result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-', '-o', 'json'],
+                                      input=json.dumps(resource), text=True, capture_output=True)
+              if result.returncode:
+                  result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'get', 'pipelinerun', name, '-o', 'json'],
+                                          text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit('Could not start combined release worker; check RBAC/quota')
+              actual = json.loads(result.stdout)
+              if (actual['metadata'].get('labels', {}).get('customer.mofa.gov.sa/launcher') != uid or
+                  actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
+                  raise SystemExit('Existing worker differs from requested inputs')
+              pathlib.Path(os.environ['RESULT']).write_text(name)
+              print('Started/reused worker: ' + name + '. Follow this child through all builds and approval PR creation.')
+{{- end }}

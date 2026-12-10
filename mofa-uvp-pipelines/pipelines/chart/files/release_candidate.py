@@ -141,11 +141,32 @@ def verify_child(actual, expected):
             'Existing child PipelineRun differs from pinned release selections')
 
 
-def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monotonic):
+def verify_fanout(cluster, launcher, fanout, source_commit):
+    require(fanout is not None, 'Launcher actual build run is missing')
+    metadata = fanout['metadata']
+    annotations = metadata.get('annotations', {})
+    dispatcher_name = annotations.get('customer.mofa.gov.sa/dispatcher', '')
+    require(re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', dispatcher_name), 'Actual build omitted its dispatcher TaskRun name')
+    task = cluster.get('taskrun', dispatcher_name)
+    require(task is not None, 'Dispatcher TaskRun is missing; retain it until release coordination finishes')
+    owners = task['metadata'].get('ownerReferences', [])
+    require(outcome(task) == 'True' and metadata.get('labels', {}).get('customer.mofa.gov.sa/dispatch-uid') == task['metadata'].get('uid') and
+            task['metadata'].get('labels', {}).get('tekton.dev/pipelineTask') == 'dispatch' and
+            any(o.get('kind') == 'PipelineRun' and o.get('uid') == launcher['metadata']['uid'] and
+                o.get('name') == launcher['metadata']['name'] for o in owners) and
+            results(task).get('pipeline-run') == metadata['name'] and
+            results(task).get('commit') == source_commit and
+            annotations.get('customer.mofa.gov.sa/source-commit') == source_commit,
+            'Actual build or dispatcher TaskRun does not belong to this pinned launcher')
+
+
+def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monotonic, reuse_only=False):
     expected = {scope: child_spec(config, saved, scope, run_id, cluster.namespace)
                 for scope, names in saved['selected'].items() if names}
     for scope, child in expected.items():
-        verify_child(cluster.create(child), child)
+        actual = cluster.get('pipelinerun', child['metadata']['name']) if reuse_only else cluster.create(child)
+        require(actual is not None, 'Original child run is missing; recovery will not start a replacement build')
+        verify_child(actual, child)
         print('Started/reused ' + scope + ': ' + child['metadata']['name'], flush=True)
     deadline = clock() + config.get('waitSeconds', 15000)
     completed = {}
@@ -170,9 +191,7 @@ def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monot
                 child_name = results(run).get('build-pipeline-run')
                 require(isinstance(child_name, str) and re.fullmatch(r'[a-z0-9-]+', child_name), 'Launcher omitted its actual build run')
                 fanout = cluster.get('pipelinerun', child_name)
-                require(fanout is not None and fanout['metadata'].get('labels', {}).get('customer.mofa.gov.sa/dispatch-uid') == run['metadata']['uid'] and
-                        fanout['metadata'].get('annotations', {}).get('customer.mofa.gov.sa/source-commit') == saved['sources'][scope]['commit'],
-                        'Actual build run does not belong to this pinned launcher')
+                verify_fanout(cluster, run, fanout, saved['sources'][scope]['commit'])
                 require(outcome(fanout) != 'False', 'Actual ' + scope + ' build failed: ' + child_name + '; no approval PR created')
                 if outcome(fanout) == 'True':
                     completed[scope] = {'runName': child_name, 'runId': fanout['metadata']['uid']}
@@ -234,9 +253,25 @@ def collect_combined(config, inputs, input_commit, input_hash, scripts, captured
 def main():
     config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
     cluster = Cluster(os.environ['RUN_NAMESPACE'])
-    saved = checkpoint(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster)
-    captured = build_all(config, saved, os.environ['RUN_ID'], cluster)
-    result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], captured=captured)
+    run_id, run_name = os.environ['RUN_ID'], os.environ['RUN_NAME']
+    base_version = os.environ.get('BASE_VERSION', '')
+    resume = os.environ.get('RESUME_RUN', '')
+    if resume:
+        require(re.fullmatch(r'release-candidate-[0-9a-f-]{36}', resume), 'Enter the original failed release-candidate worker name')
+        original = cluster.get('pipelinerun', resume)
+        require(original is not None and original['spec'].get('pipelineRef', {}).get('name') == 'application-release-candidate-workflow' and
+                outcome(original) == 'False' and original['spec'].get('taskRunTemplate', {}).get('serviceAccountName') == config['serviceAccount'],
+                'Resume requires the original failed coordinator worker with the configured service account')
+        params = {p['name']: p['value'] for p in original['spec'].get('params', [])}
+        require(not params.get('resume-run'), 'Resume the original coordinator, not another recovery run')
+        base_version = params.get('base-version', '')
+        run_id, run_name = original['metadata']['uid'], original['metadata']['name']
+        require(cluster.get('configmap', 'release-candidate-' + run_id) is not None,
+                'Original retry checkpoint is missing; cannot safely reuse completed work')
+        print('Resuming completed work from: ' + run_name, flush=True)
+    saved = checkpoint(config, base_version, run_id, run_name, cluster)
+    captured = build_all(config, saved, run_id, cluster, reuse_only=bool(resume))
+    result = rp.prepare(config, base_version, run_id, captured=captured)
     for name, value in result.items():
         (Path('/tekton/results') / name).write_text(value)
 

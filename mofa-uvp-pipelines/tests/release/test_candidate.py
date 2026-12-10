@@ -26,13 +26,30 @@ class Cluster:
         self.foundation = foundation
         self.delayed = delayed
         self.failed = False
+        self.wrong_owner = False
+        self.wrong_task_uid = False
+        self.missing_task = False
     def get(self, kind, name):
         self.calls.append(('get', kind, name))
+        if kind == 'taskrun' and name in ('backend-dispatch', 'frontend-dispatch'):
+            if self.missing_task:
+                return None
+            scope = name.split('-')[0]
+            launcher = next(obj for obj in self.objects.values() if obj.get('kind') == 'PipelineRun' and
+                            obj['spec']['pipelineRef']['name'] == 'application-'+scope+'-build')
+            return {'metadata': {'name': name, 'uid': scope+'-dispatch-task-uid',
+                    'labels': {'tekton.dev/pipelineTask': 'dispatch'},
+                    'ownerReferences': [{'kind':'PipelineRun','name':launcher['metadata']['name'],
+                                         'uid':'another-launcher' if self.wrong_owner else launcher['metadata']['uid']}]},
+                    'status': {'conditions':[{'type':'Succeeded','status':'True'}],
+                               'results':[{'name':'pipeline-run','value':scope+'-actual'},
+                                          {'name':'commit','value':self.saved['sources'][scope]['commit']}]}}
         if name in ('backend-actual', 'frontend-actual'):
             scope = name.split('-')[0]
             return {'metadata': {'name': name, 'uid': BACK if scope == 'backend' else FRONT,
-                    'labels': {'customer.mofa.gov.sa/dispatch-uid': scope + '-entry'},
-                    'annotations': {'customer.mofa.gov.sa/source-commit': self.saved['sources'][scope]['commit']}},
+                    'labels': {'customer.mofa.gov.sa/dispatch-uid': 'wrong-task' if self.wrong_task_uid else scope+'-dispatch-task-uid'},
+                    'annotations': {'customer.mofa.gov.sa/source-commit': self.saved['sources'][scope]['commit'],
+                                    'customer.mofa.gov.sa/dispatcher': scope+'-dispatch'}},
                     'status': {'conditions': [{'type': 'Succeeded', 'status': 'False' if self.failed else 'Unknown' if self.delayed else 'True'}]}}
         return self.objects.get(name)
     def create(self, resource):
@@ -111,6 +128,46 @@ class CandidateTest(unittest.TestCase):
         creates = [i for i, call in enumerate(cluster.calls) if call[0] == 'create']
         first_poll = next(i for i,c in enumerate(cluster.calls) if c[0] == 'get')
         self.assertTrue(all(i < first_poll for i in creates))
+
+    def test_taskrun_owner_chain_rejects_other_parent_uid_or_missing_dispatcher(self):
+        for flag in ('wrong_owner','wrong_task_uid','missing_task'):
+            with self.subTest(flag=flag):
+                cluster = Cluster(self.saved, self.foundation)
+                setattr(cluster, flag, True)
+                with self.assertRaises(ValueError):
+                    self.proof(cluster)
+
+    def test_recovery_only_reads_existing_component_runs(self):
+        cluster = Cluster(self.saved, self.foundation)
+        first = self.proof(cluster)
+        cluster.calls.clear()
+        recovered = rc.build_all(self.config, self.saved, UID, cluster, sleep=lambda _:None, reuse_only=True)
+        self.assertEqual(first, recovered)
+        self.assertFalse(any(c[0]=='create' for c in cluster.calls))
+        empty = Cluster(self.saved, self.foundation)
+        with self.assertRaisesRegex(ValueError,'will not start a replacement'):
+            rc.build_all(self.config,self.saved,UID,empty,reuse_only=True)
+
+    def test_resume_main_keeps_original_identity_without_recreating_component_runs(self):
+        import os
+        original_name = 'release-candidate-' + BACK
+        cluster = Cluster(self.saved, self.foundation)
+        rc.checkpoint(self.config, '2.0.0', UID, original_name, cluster)
+        self.proof(cluster)
+        cluster.objects[original_name] = {'metadata': {'name': original_name,'uid':UID},
+            'spec': {'pipelineRef':{'name':'application-release-candidate-workflow'},
+                     'taskRunTemplate':{'serviceAccountName':'pipeline'},
+                     'params':[{'name':'base-version','value':'2.0.0'}]},
+            'status':{'conditions':[{'type':'Succeeded','status':'False'}]}}
+        cluster.calls.clear()
+        with patch.dict(os.environ, {'RUN_ID':FRONT,'RUN_NAME':'new-recovery','RUN_NAMESPACE':'devops',
+                                     'BASE_VERSION':'','RESUME_RUN':original_name}), \
+             patch.object(rc, 'Cluster', return_value=cluster), \
+             patch.object(rp, 'read_yaml', return_value=self.config), \
+             patch.object(rp, 'prepare', return_value={}) as prepare:
+            rc.main()
+        self.assertEqual(prepare.call_args.args[:3], (self.config,'2.0.0',UID))
+        self.assertFalse(any(call[0]=='create' for call in cluster.calls))
 
     def test_failed_actual_build_blocks_combined_proof(self):
         cluster = Cluster(self.saved, self.foundation)

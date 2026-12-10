@@ -34,6 +34,7 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
 | application-release-prepare | Start the selected BE/FE/3scale combined test and propose one approval manifest |
 | application-release-candidate | Start selected BE, FE and 3scale work together from ocp inputs, then one approval PR |
+| application-release-resume | Finish a failed coordinator using its retained checkpoint and existing component runs |
 | application-release-candidate-workflow | Timed artifact-first trial worker; follow its results for the combined PR |
 | application-release-execute | Start approved release execution using the merged PR number |
 | application-release-execute-workflow | Verify approval, build approved application revisions and record preprod GitOps evidence |

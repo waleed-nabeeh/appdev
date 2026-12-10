@@ -64,6 +64,9 @@ rules:
   - apiGroups: [tekton.dev]
     resources: [pipelineruns]
     verbs: [get, create]
+  - apiGroups: [tekton.dev]
+    resources: [taskruns]
+    verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, create]
@@ -94,7 +97,8 @@ metadata:
 spec:
   description: Worker for the combined initial trial. Waits for selected actual builds, then proposes one combined manifest; does not approve/merge/deploy after approval.
   params:
-    - {name: base-version, type: string}
+    - {name: base-version, type: string, default: ""}
+    - {name: resume-run, type: string, default: ""}
   results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
     - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
@@ -104,9 +108,11 @@ spec:
       retries: 1
       params:
         - {name: base-version, value: $(params.base-version)}
+        - {name: resume-run, value: $(params.resume-run)}
       taskSpec:
         params:
           - {name: base-version, type: string}
+          - {name: resume-run, type: string}
         results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
           - name: {{ $name }}
@@ -124,6 +130,7 @@ spec:
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: RESUME_RUN, value: $(params.resume-run)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAME, value: $(context.pipelineRun.name)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}

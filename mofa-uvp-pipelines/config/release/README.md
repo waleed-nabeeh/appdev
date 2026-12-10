@@ -36,6 +36,29 @@ and Black Duck license limitation remain; 3scale source tests/build validations 
 configured application build/scan/sign stages are reused. This does not establish live
 health or production-gate completion.
 
+## Recover the coordinator UID-check failure
+
+If all component runs passed but the coordinator reported `Actual build run does not
+belong to this pinned launcher`, pull the fix and apply the same Helm upgrade, then
+start **application-release-resume**. Its only input is **resume-run**, the original
+failed worker name (the release-candidate-... PipelineRun, not its launcher or a component).
+Copy that exact failed worker name from the console into the resume-run field.
+
+Open the recovery entry's pipeline-run result. Recovery reads the original worker's
+base version, UID and immutable checkpoint, verifies and waits for its existing runs,
+then finishes the input/manifest commits and combined PR. It will not create replacement
+component PipelineRuns. Keep the original worker, checkpoint, launchers and dispatcher
+TaskRuns until recovery finishes; keep ocp and shared values unchanged. Missing/pruned
+state, changed settings or changed ocp fail rather than silently rebuild.
+
+Root cause: the existing dispatcher labels its fanout with context.taskRun.uid;
+coordinator code had compared it to the launcher PipelineRun UID. The fix follows
+fanout dispatcher name/UID -> completed dispatcher TaskRun -> launcher owner reference,
+and checks the dispatcher results and pinned source commit. Namespaced permissions
+add only get for taskruns. This does not change the BE/FE pipelines or their versions.
+See [Tekton context variables](https://tekton.dev/docs/pipelines/variables/) and
+[Kubernetes owner references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/).
+
 For future manually maintained selections, set seedTestInputs=false and edit the input
 on ocp. The seed is [here](seed/release-inputs.yaml). All controls remain in the same
 application-build values; no extra console input or values file was added. Do not edit
