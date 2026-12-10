@@ -21,7 +21,7 @@ docs = render
 index = docs.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 spec = index.fetch(['Pipeline', 'application-foundation-ci'])['spec']
 tasks = spec['tasks'].to_h { |t| [t['name'], t] }
-check(tasks.keys == %w[clone validate-chart package-chart publish-chart], 'Wrong task flow')
+check(tasks.keys == %w[clone validate-chart package-chart publish-chart record-foundation], 'Wrong task flow')
 tasks.keys.each_cons(2) { |a, b| check(tasks[b]['runAfter'] == [a], 'Broken dependency') }
 definitions = tasks.transform_values { |t| t['taskSpec'] || index.fetch(['Task', t['taskRef']['name']])['spec'] }
 tasks.each do |name, task|

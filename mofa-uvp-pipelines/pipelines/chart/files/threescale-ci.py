@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -201,6 +202,58 @@ class Flow:
                 print(f'{label}: diagnostic command unavailable', flush=True)
         print('--- End 3scale Git diagnostics ---', flush=True)
 
+    def catalog(self):
+        spec = importlib.util.spec_from_file_location('foundation_versioning', Path(__file__).with_name('foundation_versioning.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module, module.Catalog(self.config['foundationVersioning'])
+
+    def catalog_enabled(self):
+        return self.config.get('foundationVersioning', {}).get('enabled', False)
+
+    def artifact(self, module, version, digest, commit):
+        return module.artifact(self.config['registry'], 'threescale-crs', version, digest,
+                               self.config['sourceRepository'], commit)
+
+    def configuration_record(self, module, artifact, directory):
+        return {'schemaVersion': 1, 'status': 'gitops-updated', 'artifact': {k: artifact[k] for k in ('chart', 'registry', 'version', 'digest')},
+                'files': module.files(directory),
+                'target': {k: self.config[k] for k in ('gitopsRepository', 'branch', 'valuesDirectory')}}
+
+    def record_chart(self):
+        if self.state['mode'] == 'validate' or not self.catalog_enabled():
+            return
+        module, catalog = self.catalog()
+        records = {}
+        legacy = self.state.get('legacyBaseline')
+        if legacy:
+            old_artifact = self.artifact(module, legacy['version'], legacy['digest'], legacy['sourceCommit'])
+            records[module.chart_key(old_artifact)] = old_artifact
+            records[module.configuration_key(self.config, self.state['baselineCommit'])] = self.configuration_record(
+                module, old_artifact, relative(self.gitops, self.config['valuesDirectory']))
+        if records:
+            catalog.write(records)
+        artifact = self.artifact(module, self.state['chartVersion'], self.state['chartDigest'], self.state['sourceCommit'])
+        marker = str(Path(module.configuration_key(self.config, self.state['baselineCommit'])).parent / 'catalog.yaml')
+        records = {module.chart_key(artifact): artifact}
+        existing_marker = catalog.read(marker)
+        records[marker] = existing_marker or {'schemaVersion': 1, 'bootstrapCommit': self.state['baselineCommit'],
+                          'target': {k: self.config[k] for k in ('gitopsRepository', 'branch', 'valuesDirectory')}}
+        self.state['versioningPublicationCommit'] = catalog.write(records)
+        self.record()
+        print('Foundation publication recorded; GitOps update may proceed')
+
+    def record_configuration(self):
+        if self.state['mode'] == 'validate' or not self.catalog_enabled():
+            return
+        module, catalog = self.catalog()
+        artifact = self.artifact(module, self.state['chartVersion'], self.state['chartDigest'], self.state['sourceCommit'])
+        key = module.configuration_key(self.config, self.state['gitopsCommit'])
+        record = self.configuration_record(module, artifact, relative(self.gitops, self.config['valuesDirectory']))
+        self.state['versioningConfigurationCommit'] = catalog.write({key: record})
+        self.record()
+        print('GitOps configuration recorded in versioning repository; deployment health is not asserted')
+
     def record(self):
         self.state_file.write_text(json.dumps(self.state, indent=2))
 
@@ -241,12 +294,36 @@ class Flow:
             baseline.mkdir()
             shutil.copy2(old / "values.yaml", baseline / "values.yaml")
             metadata = old / "release.yaml"
-            if metadata.exists():
+            central = None
+            if self.catalog_enabled():
+                module, catalog = self.catalog()
+                central = catalog.read(module.configuration_key(c, self.state['baselineCommit']))
+                marker = str(Path(module.configuration_key(c, self.state['baselineCommit'])).parent / 'catalog.yaml')
+                managed = catalog.read(marker)
+                require(central is not None or managed is None or managed.get('bootstrapCommit') == self.state['baselineCommit'],
+                        'Missing versioning record for GitOps HEAD; retry previous record-configuration task or repair baseline')
+                if central:
+                    require(central['files'] == module.files(old), 'GitOps files differ from recorded baseline')
+                    require(central['target'] == {k: c[k] for k in ('gitopsRepository', 'branch', 'valuesDirectory')},
+                            'Recorded configuration target differs')
+            if central:
+                if metadata.exists():
+                    self.state['legacyBaseline'] = load(metadata)
+                release = central['artifact']
+                self.state['baselineArtifact'] = release
+                require(release['chart'] == 'threescale-crs' and release['registry'] == c['registry'],
+                        'Recorded baseline chart differs from configuration')
+                baseline_chart = self.pull_verified(release['version'], release['digest'], 'baseline-chart')
+            elif metadata.exists():
                 release = load(metadata)
+                self.state["legacyBaseline"] = release
+                self.state["baselineArtifact"] = release
                 require(release["chart"] == "threescale-crs" and release["registry"] == c["registry"],
                         "Baseline chart registry/name differs from configured registry")
                 baseline_chart = self.pull_verified(release["version"], release["digest"], "baseline-chart")
             else:
+                require(not self.catalog_enabled() or (self.gitops / 'charts/threescale-crs/Chart.yaml').is_file(),
+                        'No versioning record for this GitOps commit; retry the previous record-configuration task or repair the baseline')
                 baseline_chart = self.gitops / "charts/threescale-crs"
                 require((baseline_chart / "Chart.yaml").is_file(), "No legacy chart or OCI release baseline")
             rendered = run(["helm", "template", c["releaseName"], baseline_chart,
@@ -369,17 +446,28 @@ class Flow:
         target.mkdir(parents=True, exist_ok=True)
         for name in ("values.yaml", "openapi.yaml", "vault-inventory.yaml"):
             shutil.copy2(self.out / name, target / name)
-        save(target / "release.yaml", {"sourceCommit": self.state["sourceCommit"], "chart": "threescale-crs",
-             "registry": c["registry"], "version": self.state["chartVersion"], "digest": self.state["chartDigest"]})
-        changed = [str(target / name) for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml', 'release.yaml')]
+        changed = [str(target / name) for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml')]
+        if self.catalog_enabled():
+            require(self.state.get('versioningPublicationCommit'), 'Record Foundation publication before updating GitOps')
+            if (target / 'release.yaml').exists():
+                require(self.state.get('legacyBaseline'), 'Legacy baseline was not imported')
+                (target / 'release.yaml').unlink()
+                changed.append(str(target / 'release.yaml'))
+        else:
+            save(target / "release.yaml", {"sourceCommit": self.state["sourceCommit"], "chart": "threescale-crs",
+                 "registry": c["registry"], "version": self.state["chartVersion"], "digest": self.state["chartDigest"]})
+            changed.append(str(target / 'release.yaml'))
         if self.state.get('manageArgo', False):
             app_path = relative(self.gitops, c["applicationFile"])
             save(app_path, self.state["application"])
             changed.append(str(app_path))
         self.git("add", "--", *changed)
-        if self.git("diff", "--cached", "--name-only"):
+        previous = self.state.get('baselineArtifact', {})
+        chart_changed = self.catalog_enabled() and (previous.get('version'), previous.get('digest')) != (
+            self.state['chartVersion'], self.state['chartDigest'])
+        if self.git("diff", "--cached", "--name-only") or chart_changed:
             self.git("-c", "user.name=MOFA Pipeline", "-c", "user.email=pipelines@mofa.gov.sa", "commit",
-                     "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
+                     "--allow-empty", "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
             # No force/rebase: a competing publication must re-run deletion gates.
             self.git("push", "origin", f"HEAD:refs/heads/{c['branch']}")
         self.state["gitopsCommit"] = self.git("rev-parse", "HEAD")
@@ -427,7 +515,7 @@ class Flow:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=["prepare", "publish", "update", "sync"])
+    parser.add_argument("stage", choices=["prepare", "publish", "record_chart", "update", "record_configuration", "sync"])
     parser.add_argument("--config", required=True)
     parser.add_argument("--workspace", required=True)
     args = parser.parse_args()
@@ -448,6 +536,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, yaml.YAMLError) as error:
+    except (ValueError, KeyError, OSError, subprocess.TimeoutExpired, yaml.YAMLError) as error:
         print(f"3scale pipeline failed: {error}", file=sys.stderr)
         sys.exit(1)

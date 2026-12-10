@@ -365,6 +365,72 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(any(c[:2] == ["helm", "push"] for c in self.calls))
 
 
+    def test_versioning_migration_and_central_baseline(self):
+        import sys
+        sys.path.insert(0, str(ROOT / 'tests/foundation-ci'))
+        from test_versioning import CatalogTest, fv
+        fixture = CatalogTest()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        self.config['foundationVersioning'] = {'enabled': True}
+        self.config['sourceRepository'] = 'https://git.example.invalid/source'
+        legacy = {'sourceCommit': 'a'*40, 'chart': 'threescale-crs', 'registry': self.config['registry'],
+                  'version': '1.2.0', 'digest': 'sha256:'+'a'*64}
+        ci.save(self.remote / 'envs/preprod/release.yaml', legacy)
+        self.commit_remote()
+        self.flow.catalog = lambda: (fv, fixture.catalog)
+        with patch.object(self.flow, 'pull_verified', return_value=self.source / 'charts/threescale-crs'):
+            self.flow.prepare('publish', False)
+        self.flow.state['chartDigest'] = 'sha256:'+'b'*64
+        with self.assertRaisesRegex(ValueError, 'Record Foundation'):
+            self.flow.update()
+        self.assertTrue((self.remote / 'envs/preprod/release.yaml').is_file())
+        self.flow.record_chart()
+        baseline_key = fv.configuration_key(self.config, self.flow.state['baselineCommit'])
+        self.assertIsNotNone(fixture.catalog.read(baseline_key))
+        self.flow.update()
+        self.assertFalse((self.remote / 'envs/preprod/release.yaml').exists())
+        gitops_commit = self.flow.state['gitopsCommit']
+        with patch.object(fixture.catalog, 'write', side_effect=ValueError('write unavailable')):
+            with self.assertRaisesRegex(ValueError, 'write unavailable'):
+                self.flow.record_configuration()
+        self.assertEqual(self.git(self.remote, 'rev-parse', 'HEAD'), gitops_commit)
+        self.flow.record_configuration()
+        self.flow.record_configuration()  # Metadata task retries are idempotent.
+        key = fv.configuration_key(self.config, self.flow.state['gitopsCommit'])
+        record = fixture.catalog.read(key)
+        self.assertEqual(record['artifact']['digest'], 'sha256:'+'b'*64)
+        shutil.rmtree(self.flow.gitops)
+        shutil.rmtree(self.flow.out)
+        shutil.rmtree(self.work / 'threescale-baseline')
+        with patch.object(self.flow, 'pull_verified', return_value=self.source / 'charts/threescale-crs') as pull:
+            self.flow.prepare('validate', False)
+            self.assertEqual(pull.call_args.args[:2], ('1.2.1', 'sha256:'+'b'*64))
+        # A chart-only change still gets a distinct GitOps commit for its central snapshot.
+        old_head = self.flow.state['baselineCommit']
+        self.flow.state.update(mode='publish', chartVersion='1.2.2', chartDigest='sha256:'+'c'*64, manageArgo=False)
+        self.flow.record_chart()
+        self.flow.update()
+        self.assertNotEqual(self.flow.state['gitopsCommit'], old_head)
+        self.assertEqual(self.git(self.remote, 'diff', '--name-only', old_head, 'HEAD'), '')
+        self.flow.record_configuration()
+        # An unrecorded manual GitOps commit must not fall back to the old vendored chart.
+        (self.remote / 'unrelated.txt').write_text('manual edit')
+        self.commit_remote()
+        shutil.rmtree(self.flow.gitops)
+        shutil.rmtree(self.flow.out)
+        shutil.rmtree(self.work / 'threescale-baseline')
+        with self.assertRaisesRegex(ValueError, 'Missing versioning record'):
+            self.flow.prepare('publish', False)
+
+    def test_validation_never_writes_foundation_catalog(self):
+        self.flow.state = {'mode': 'validate'}
+        self.config['foundationVersioning'] = {'enabled': True}
+        with patch.object(self.flow, 'catalog', side_effect=AssertionError('unexpected write')):
+            self.flow.record_chart()
+            self.flow.record_configuration()
+
+
 class BasicAuthTest(unittest.TestCase):
     def test_header_is_repository_scoped_and_preserves_runtime_configuration(self):
         url = 'https://git.example.invalid/project/_git/3scale-gitops'

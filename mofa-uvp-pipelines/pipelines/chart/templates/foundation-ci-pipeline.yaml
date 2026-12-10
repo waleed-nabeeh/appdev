@@ -4,7 +4,7 @@ kind: Pipeline
 metadata:
   name: application-foundation-ci
 spec:
-  description: Manually validate, version, package and publish one selected Helm chart as OCI. No Git writes or deployment.
+  description: Manually validate, version, package and publish one selected Helm chart as OCI. Optionally records publication in the versioning repository; no deployment.
   params:
     - {name: source-url, type: string, default: {{ .Values.foundationCi.sourceUrl | quote }}}
     - {name: source-revision, type: string, default: {{ .Values.foundationCi.sourceRevision | quote }}}
@@ -28,6 +28,9 @@ spec:
     - {name: chart-version, value: $(tasks.validate-chart.results.chart-version)}
     - {name: chart-reference, value: $(tasks.publish-chart.results.chart-reference)}
     - {name: chart-digest, value: $(tasks.publish-chart.results.chart-digest)}
+{{- if .Values.foundationVersioning.enabled }}
+    - {name: versioning-commit, value: $(tasks.record-foundation.results.versioning-commit)}
+{{- end }}
   tasks:
     - name: clone
       taskRef:
@@ -189,6 +192,59 @@ spec:
       workspaces:
         - {name: source, workspace: source}
         - {name: registry-auth, workspace: registry-auth}
+{{- if .Values.foundationVersioning.enabled }}
+    - name: record-foundation
+      runAfter: [publish-chart]
+      retries: 2
+      params:
+        - {name: source-url, value: $(params.source-url)}
+        - {name: source-commit, value: $(tasks.validate-chart.results.commit)}
+        - {name: chart-name, value: $(tasks.validate-chart.results.chart-name)}
+        - {name: chart-version, value: $(tasks.validate-chart.results.chart-version)}
+        - {name: chart-digest, value: $(tasks.publish-chart.results.chart-digest)}
+      workspaces:
+        - {name: git-credentials, workspace: git-credentials}
+      taskSpec:
+        params:
+          - {name: source-url, type: string}
+          - {name: source-commit, type: string}
+          - {name: chart-name, type: string}
+          - {name: chart-version, type: string}
+          - {name: chart-digest, type: string}
+        workspaces:
+          - name: git-credentials
+        results:
+          - name: versioning-commit
+        volumes:
+          - name: configuration
+            configMap: {name: foundation-versioning-config}
+        steps:
+          - name: record
+            image: {{ required "foundationCi.launcher.image must provide Python3/PyYAML/Git for metadata" .Values.foundationCi.launcher.image | quote }}
+            env:
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: SOURCE_URL, value: $(params.source-url)}
+              - {name: SOURCE_COMMIT, value: $(params.source-commit)}
+              - {name: CHART_NAME, value: $(params.chart-name)}
+              - {name: CHART_VERSION, value: $(params.chart-version)}
+              - {name: CHART_DIGEST, value: $(params.chart-digest)}
+              - {name: OCI_REGISTRY, value: {{ .Values.foundationCi.registry | trimSuffix "/" | quote }}}
+              - {name: RESULT_PATH, value: $(results.versioning-commit.path)}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+              python3 /configuration/foundation_versioning.py
+{{- end }}
+
 ---
 apiVersion: v1
 kind: ConfigMap

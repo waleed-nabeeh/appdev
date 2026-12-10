@@ -257,3 +257,8 @@ remoteBuild:
   proxy:
     enabled: true
     secretName: pipeline-proxy
+
+# Uses versioning.repository/revision and the existing Git Secret.
+foundationVersioning:
+  enabled: true
+  directory: foundation

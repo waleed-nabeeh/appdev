@@ -115,3 +115,65 @@ records and should be treated as a separate configuration change.
 Local checks: tests/application-build/versioning-validate.rb and
 versioning.test.cjs cover references, reservation races, bump rules, idempotence,
 stale updates, REST payloads and selected-service records.
+
+## R2 Foundation records (10 December 2026)
+
+`foundationVersioning.enabled: true` in the same application-build values enables
+an isolated `foundation/` catalog in `versioning.repository` / `versioning.revision`
+(currently `uvisa-versioning/master`). Existing application counters, reservations,
+service records and product snapshots are unchanged. The existing Git Secret must
+permit read and non-force push to that branch; its existing README is sufficient
+for the first run. No manual repository seed, new Secret or tools image is needed.
+
+- Chart records: `foundation/charts/<chart>/<registry-hash>/<version>.yaml`.
+  Records contain the captured source repository/commit, chart version and OCI digest.
+  A registry/name/version identity retains its first provenance; a different digest
+  fails instead of replacing the catalog record. Registry-side tag immutability is
+  still a Quay setting; this catalog is not a registry admission policy.
+- 3scale desired configuration: `foundation/configurations/3scale/<target-hash>/<GitOps-commit>.yaml`.
+  The target hash covers GitOps repository, branch and values directory. Records
+  link chart identity/digest and SHA-256 hashes of generated files to an exact GitOps
+  commit. A chart-only change receives an empty GitOps commit when generated files
+  are identical, giving that desired-state snapshot a distinct revision. `gitops-updated` means desired state was committed, not deployed or healthy.
+- `catalog.yaml` in that target directory marks migration and preserves the original
+  bootstrap commit. After migration, an unrecorded GitOps HEAD fails closed; manual
+  commits, including unrelated edits on that same branch, require baseline reconciliation.
+
+The generic `application-helm-chart-publish` launcher still starts
+`application-foundation-ci`. Its new final `record-foundation` stage records successful
+publication. The 3scale launcher still runs one flow:
+
+```
+clone-source -> validate-source -> publish-chart -> record-chart
+             -> update-gitops -> record-configuration -> argocd-sync (disabled)
+```
+
+Validation reads the central baseline and verifies/pulls its chart digest. A valid
+legacy GitOps `release.yaml` is imported before its removal. On the first migration,
+a repository-vendored chart remains an allowed bootstrap baseline if no OCI metadata
+exists. Subsequent GitOps changes contain the existing generated values/OpenAPI/Vault
+inventory files; release history belongs to versioning. With Argo enabled later,
+its explicitly configured Git-managed Application would also be updated.
+
+Both metadata tasks retry twice; each write handles up to three competing non-force
+pushes by re-reading the latest branch. A publication can exist in Quay even if its
+metadata task fails. GitOps and versioning are separate repositories: if GitOps succeeds
+but `record-configuration` exhausts retries, retain that run's PVC and state file and
+recover that metadata stage using the same workspace after fixing access. Do not start
+a fresh run or delete the PVC to bypass a missing-baseline error. The stage is idempotent;
+it can be executed as `python3 /configuration/threescale-ci.py record_configuration
+--config /configuration/config.yaml --workspace <original-source-workspace>` in a TaskRun
+with the original PVC, the Helm-managed `threescale-ci-config` mounted at `/configuration`,
+`TARGET_ENVIRONMENT=preprod`, and the same Git Secret/HOME/store initialization as the
+installed recording task. It does not rebuild, publish a chart or change GitOps.
+
+This increment supplies Foundation evidence. `UnifiedVisa-Releases/ocp` remains the
+release input and future approval-manifest repository. Approval PR preparation,
+merged-approval verification, release execution and production promotion orchestration
+remain separate work. Argo integration stays disabled in the current trial.
+
+References: [Red Hat task and pipeline documentation](https://docs.redhat.com/en/documentation/red_hat_openshift_pipelines/1.20/html-single/creating_cicd_pipelines/creating_cicd_pipelines),
+[Tekton task retries](https://tekton.dev/docs/pipelines/pipelines/#using-the-retries-field),
+[Git non-fast-forward protection](https://git-scm.com/docs/git-push#_note_about_fast_forwards).
+The customer Operator version has not been freshly inspected; these changes retain
+existing `tekton.dev/v1` inline Tasks and standard `retries` fields.

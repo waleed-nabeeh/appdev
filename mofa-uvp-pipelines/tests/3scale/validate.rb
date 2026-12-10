@@ -28,7 +28,7 @@ binding = index.fetch(['RoleBinding', 'threescale-launcher'])
 check(binding['subjects'] == [{'kind' => 'ServiceAccount', 'name' => 'pipeline', 'namespace' => 'devops'}], 'Wrong launcher identity')
 spec = index.fetch(['Pipeline', 'application-3scale-ci'])['spec']
 tasks = spec['tasks'].to_h { |task| [task['name'], task] }
-check(tasks.keys == %w[clone-source validate-source publish-chart update-gitops argocd-sync], 'Wrong 3scale task order')
+check(tasks.keys == %w[clone-source validate-source publish-chart record-chart update-gitops record-configuration argocd-sync], 'Wrong 3scale task order')
 tasks.keys.each_cons(2) { |a, b| check(tasks[b]['runAfter'] == [a], 'Broken stage dependency') }
 defaults = spec['params'].to_h { |p| [p['name'], p['default']] }
 check(defaults['mode'] == 'publish' && defaults['sync-argocd'] == 'false', 'Run must default to full publication without Argo sync')

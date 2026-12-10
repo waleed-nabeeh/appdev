@@ -14,7 +14,14 @@ metadata:
 data:
   threescale-ci.py: |
 {{ .Files.Get "files/threescale-ci.py" | indent 4 }}
+  foundation_versioning.py: |
+{{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
   config.yaml: |
+    foundationVersioning:
+      enabled: {{ .Values.foundationVersioning.enabled }}
+      repository: {{ .Values.versioning.repository | quote }}
+      revision: {{ .Values.versioning.revision | quote }}
+      directory: {{ .Values.foundationVersioning.directory | quote }}
 {{ omit .Values.threeScaleCi "toolsImage" "enabled" "workspaceSize" "argocdRbac" | toYaml | indent 4 }}
 ---
 apiVersion: tekton.dev/v1
@@ -58,9 +65,12 @@ spec:
       workspaces:
         - {name: source, workspace: source}
         - {name: git-credentials, workspace: git-credentials}
-{{- range $stage := list "validate-source" "publish-chart" "update-gitops" "argocd-sync" }}
+{{- range $stage := list "validate-source" "publish-chart" "record-chart" "update-gitops" "record-configuration" "argocd-sync" }}
     - name: {{ $stage }}
-      runAfter: [{{ if eq $stage "validate-source" }}clone-source{{ else if eq $stage "publish-chart" }}validate-source{{ else if eq $stage "update-gitops" }}publish-chart{{ else }}update-gitops{{ end }}]
+      runAfter: [{{ if eq $stage "validate-source" }}clone-source{{ else if eq $stage "publish-chart" }}validate-source{{ else if eq $stage "record-chart" }}publish-chart{{ else if eq $stage "update-gitops" }}record-chart{{ else if eq $stage "record-configuration" }}update-gitops{{ else }}record-configuration{{ end }}]
+{{- if or (eq $stage "record-chart") (eq $stage "record-configuration") }}
+      retries: 2
+{{- end }}
       params:
         - {name: environment, value: $(params.environment)}
         - {name: mode, value: $(params.mode)}
@@ -74,7 +84,7 @@ spec:
           - {name: sync-argocd, type: string}
         workspaces:
           - name: source
-{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
           - name: git-credentials
 {{- end }}
 {{- if or (eq $stage "validate-source") (eq $stage "publish-chart") }}
@@ -100,7 +110,7 @@ spec:
               - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
-{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
               - {name: GIT_HTTP_AUTH, value: basic}
 {{- end }}
 {{- if eq $stage "validate-source" }}
@@ -117,7 +127,7 @@ spec:
               set -euo pipefail
               unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
               mkdir -p "$HOME"
-{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
               cp -R "$(workspaces.git-credentials.path)"/. "$HOME"/
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
@@ -142,7 +152,7 @@ spec:
               helm version --short
               kustomize version
 {{- end }}
-              python3 /configuration/threescale-ci.py {{ if eq $stage "validate-source" }}prepare{{ else if eq $stage "publish-chart" }}publish{{ else if eq $stage "update-gitops" }}update{{ else }}sync{{ end }} \
+              python3 /configuration/threescale-ci.py {{ if eq $stage "validate-source" }}prepare{{ else if eq $stage "publish-chart" }}publish{{ else if eq $stage "record-chart" }}record_chart{{ else if eq $stage "record-configuration" }}record_configuration{{ else if eq $stage "update-gitops" }}update{{ else }}sync{{ end }} \
                 --config /configuration/config.yaml --workspace "$(workspaces.source.path)"
 {{- if eq $stage "update-gitops" }}
               python3 - "$(workspaces.source.path)/threescale-state.json" \
@@ -156,7 +166,7 @@ spec:
 {{- end }}
       workspaces:
         - {name: source, workspace: source}
-{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") }}
+{{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
         - {name: git-credentials, workspace: git-credentials}
 {{- end }}
 {{- if or (eq $stage "validate-source") (eq $stage "publish-chart") }}

@@ -2,7 +2,7 @@
 
 Start `application-helm-chart-publish` to validate, package and publish one selected
 Helm chart to Quay. It launches the existing `application-foundation-ci` pipeline
-without changing its definition or the separate 3scale workflow.
+with the same console inputs and publication stages, followed by central artifact recording.
 
 This follows design V1.3 section 9.2: clone, validate-chart, package-chart,
 publish-chart. Configuration deployment remains separate under section 9.3.
@@ -53,3 +53,11 @@ a published version for changed chart contents.
 This pipeline runs generic Helm lint/render checks. It does not run 3scale's
 source-owned tests/build gates; keep using `application-3scale-run` for that flow.
 It performs no GitOps updates, Argo operations, application builds or deployments.
+
+With `foundationVersioning.enabled` in the shared application-build values, the child
+worker now finishes with `record-foundation`, writing the captured source commit,
+chart version and OCI digest to `uvisa-versioning/master` under `foundation/charts/`.
+The existing Git credentials need write access there. Follow the child worker through
+this final stage. Console inputs and OCI publication stages are unchanged; this flow
+does not update GitOps or deploy a chart. See
+[Foundation records](../application-build/README-versioning.md#r2-foundation-records-10-december-2026).

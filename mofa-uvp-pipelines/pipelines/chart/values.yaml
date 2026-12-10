@@ -246,3 +246,8 @@ remoteBuild:
   workRoot: tekton-builds
   maxParallel: 4
   waitSeconds: 10800
+
+# Separate catalog; never changes backend/frontend version counters.
+foundationVersioning:
+  enabled: false
+  directory: foundation

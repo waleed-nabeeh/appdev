@@ -34,8 +34,9 @@ used as publication fallbacks. PROD/DR are deliberately absent from this trial.
 5. In publish mode, package the source chart's approved `Chart.yaml` version and push
    it to Quay. An existing version must contain identical chart files to be reused.
    Configure registry tag immutability to prevent competing publishers overwriting a version.
-6. Commit only `values.yaml`, `openapi.yaml`, `vault-inventory.yaml`, `release.yaml`
-   under the selected values directory. With `threeScaleCi.argocd.enabled: false`
+6. Record the chart in `uvisa-versioning`, then commit `values.yaml`, `openapi.yaml`
+   and `vault-inventory.yaml` under the selected values directory. Import and remove
+   the legacy `release.yaml` when present; record the resulting GitOps commit centrally. With `threeScaleCi.argocd.enabled: false`
    (the default and current trial setting), Application YAML is not read or changed,
    no Application mapping is required, and no Argo API calls are performed.
 7. When Argo integration is explicitly enabled later, validate the configured
@@ -179,3 +180,18 @@ For pipeline rollback, use the previous Helm release revision. For deployment
 rollback, review/revert the selected GitOps commit and reconcile through Argo.
 Reverting Git cannot restore externally deleted 3scale objects, tenants or keys;
 keep the runbook's deletion protections and operational recovery procedures.
+
+### R2 central Foundation catalog
+
+With `foundationVersioning.enabled` in the existing application-build values,
+`record-chart` imports the previous valid `release.yaml` and records the published
+artifact in `uvisa-versioning/master` before GitOps changes. `update-gitops` then removes
+the migrated metadata file; `record-configuration` stores the resulting desired-state
+snapshot against its GitOps commit. The baseline is subsequently read from versioning.
+Writing `release.yaml` applies only when central recording is disabled. Keep recording enabled after migration.
+
+Run `application-3scale-run` with environment `preprod` and source revision `dev` as
+before; GitOps target remains `ocp-preprod`. No approved SHA or extra run is required.
+Argo remains disabled. Follow the child run through `record-configuration`; launcher
+success only means creation. Recovery and repository permissions are documented in
+[Foundation records](../application-build/README-versioning.md#r2-foundation-records-10-december-2026).

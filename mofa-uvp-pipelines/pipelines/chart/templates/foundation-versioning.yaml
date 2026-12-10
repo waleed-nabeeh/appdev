@@ -1,0 +1,13 @@
+{{- if .Values.foundationVersioning.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: foundation-versioning-config
+data:
+  foundation_versioning.py: |
+{{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
+  config.yaml: |
+    repository: {{ required "versioning.repository is required for Foundation records" .Values.versioning.repository | quote }}
+    revision: {{ .Values.versioning.revision | quote }}
+    directory: {{ .Values.foundationVersioning.directory | quote }}
+{{- end }}
