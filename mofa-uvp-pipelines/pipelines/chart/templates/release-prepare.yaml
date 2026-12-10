@@ -46,6 +46,7 @@ data:
     repository: {{ .Values.releasePreparation.repository | quote }}
     revision: {{ .Values.releasePreparation.revision | quote }}
     inputsFile: {{ .Values.releasePreparation.inputsFile | quote }}
+    seedTestInputs: {{ .Values.releasePreparation.seedTestInputs }}
     apiVersion: {{ .Values.releasePreparation.apiVersion | quote }}
     reviewers: {{ .Values.releasePreparation.reviewers | toJson }}
     foundationVersioning:

@@ -1,47 +1,49 @@
-# Current test: one Prepare for ACL, frontend and 3scale
+# Current test: one Prepare, all commits automatic
 
-The current shared values set releasePreparation.runSelectedPipelines=true. Start
-**application-release-prepare** once; it launches the existing timed combined worker,
-which runs selected BE/FE/3scale work together, waits for their real results, then
-creates one combined approval PR. **No application-release-execute run is needed.**
+After pulling appdev/develop and upgrading Helm with the same application-build
+values, start **application-release-prepare** with only **base-version: 1.0.0**.
+No input-file copy, local Git commit, separate validation or Execute run is needed.
 
-Console input: **base-version: 1.0.0** for the current initial product series. Existing
-RC counters are respected; this does not reset them to rc.1. Component selection is
-read from **UnifiedVisa-Releases/ocp/release-inputs.yaml**, using the supplied
-[exact test input](seed/release-inputs.yaml): backend acl-service, frontend admin-portal,
-Foundation 3scale, all enabled. No manual source SHA, image tag/digest or mode is entered.
+Current shared values enable runSelectedPipelines and seedTestInputs. Prepare uses
+the supplied test selection: **acl-service + admin-portal + 3scale**. It:
 
-After pulling appdev/develop and applying Helm with the same application-build values,
-commit that input file to ocp from the bastion (existing clean checkout on ocp):
+1. Reads the ocp base safely, stages the three-component test input locally and captures
+   exact source commits before starting work. README-only repositories are supported.
+2. Starts the existing BE/FE entries and 3scale worker together. Waits for actual fanout
+   builds and 3scale checks, not just launcher success.
+3. Lets those existing pipelines commit their scoped GitOps and versioning records.
+4. Reserves the next product RC and makes **one proposal commit containing the test
+   release-inputs.yaml and combined releases/<RC>/release.yaml** in UnifiedVisa-Releases.
+5. Creates/reuses one PR targeting ocp. It does not push directly to ocp, auto-approve or
+   merge. The input and manifest reach ocp together when that PR is merged.
 
-```bash
-cd ~/UnifiedVisa-Releases
-git pull --ff-only origin ocp
-cp ~/appdev/mofa-uvp-pipelines/config/release/seed/release-inputs.yaml release-inputs.yaml
-git diff -- release-inputs.yaml
-git add release-inputs.yaml
-git commit -m "Test ACL admin portal and 3scale in one Prepare"
-git push origin ocp
-```
+Open Prepare's **pipeline-run** result and follow the worker through its final
+**pull-request-url**. A launcher success means only worker creation. Different repositories
+necessarily get separate Git commits, all managed by the same run; there is no atomic
+cross-repository commit. Task retry reuses pinned selections/children and the same
+reserved proposal rather than starting duplicate builds or committing another proposal.
 
-If it is already identical, no new commit is necessary. In the console, start Prepare
-with base-version=1.0.0 and open its **pipeline-run** result. Follow that child worker
-through actual backend/frontend fanout completion, 3scale validation/publication,
-GitOps updates, versioning records and final **pull-request-url**. Launcher success
-alone only confirms worker creation. A failed selected run blocks the combined PR;
-inspect the printed child run names. Do not edit ocp during the test.
+The existing input file's release settings (including databaseDependency) and unrelated
+fields are preserved. For this fixed test, the obsolete changes selector is replaced
+by the requested three-group components selector. Non-initial/hotfix inputs are rejected
+rather than overwritten. Input origin is recorded as proposal with its base commit and
+content hash; it is not claimed that the staged content already existed on the old ocp SHA.
 
-This is the explicitly requested artifact-first combined test. It retains existing
-BE/FE GitOps writes to argocd/pre-production and 3scale writes to ocp-preprod before
-creating the final PR. Argo synchronization remains disabled. Current test/scan/sign
-settings are reused: application unit tests remain disabled in the current build
-values, and Black Duck analysis remains unavailable pending the correct license.
-The 3scale source-owned test/build checks run as before. This is not a claim that all
-production quality gates or live deployment health have passed.
+Versioning stays master, BE/FE source preprod, application GitOps pre-production and
+3scale source dev/GitOps ocp-preprod. Existing GitOps updates happen before the final PR
+in this artifact-first trial. Argo sync remains off. Existing BE/FE unit-test concessions
+and Black Duck license limitation remain; 3scale source tests/build validations and the
+configured application build/scan/sign stages are reused. This does not establish live
+health or production-gate completion.
 
-The existing artifact-first entry and approval-first execution pipelines remain
-installed. They do not need to be started for this test. The approval-first route below
-is available later by setting runSelectedPipelines=false with releaseLifecycle enabled.
+For future manually maintained selections, set seedTestInputs=false and edit the input
+on ocp. The seed is [here](seed/release-inputs.yaml). All controls remain in the same
+application-build values; no extra console input or values file was added. Do not edit
+ocp or upgrade shared ConfigMaps during an active run.
+
+The existing artifact-first entry and approval-first execution resources remain installed.
+They need not be started for this test. The approval-first alternative below is retained
+for later with runSelectedPipelines=false (and manually maintained inputs).
 
 ---
 

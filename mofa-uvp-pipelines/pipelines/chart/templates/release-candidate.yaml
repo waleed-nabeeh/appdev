@@ -1,10 +1,10 @@
 {{- define "release.candidateEntrySpec" }}
 spec:
-  description: Start the combined initial trial from UnifiedVisa-Releases/ocp selections. Launches a timed worker; follow that child through builds and one approval PR.
+  description: Start the combined initial trial, automatically staging the test inputs when configured. Follow the timed child worker through builds and one approval PR.
   params:
     - name: base-version
       type: string
-      description: Agreed product X.Y.Z; selections come from release-inputs.yaml on ocp.
+      description: Agreed product X.Y.Z; the current shared values stage the test selection automatically.
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:

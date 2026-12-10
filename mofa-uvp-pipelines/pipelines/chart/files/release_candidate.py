@@ -61,7 +61,7 @@ def outcome(run):
     return next((c.get('status') for c in run.get('status', {}).get('conditions', []) if c.get('type') == 'Succeeded'), 'Unknown')
 
 
-def checkpoint(config, base_version, run_id, run_name, cluster):
+def checkpoint(config, base_version, run_id, run_name, cluster, seed_path=Path('/configuration/release-inputs.yaml')):
     require(re.fullmatch(r'[0-9a-f-]{36}', run_id), 'Invalid coordinator PipelineRun UID')
     require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version), 'Supply agreed product base-version X.Y.Z')
     require(config['revision'] == 'ocp', 'Combined trial reads release inputs only from ocp')
@@ -77,11 +77,13 @@ def checkpoint(config, base_version, run_id, run_name, cluster):
     release = rp.transport(config['repository'], config['revision'])
     with tempfile.TemporaryDirectory(prefix='candidate-inputs-') as directory:
         repo = release.checkout(Path(directory))
-        # Combined selections must already be committed on ocp, so they can be reviewed before running.
-        inputs = rp.read_yaml(rp.safe_path(repo, config['inputsFile']), label='ocp release-inputs.yaml')
+        path = rp.safe_path(repo, config['inputsFile'])
+        inputs = rp.stage_test_inputs(path, seed_path) if config.get('seedTestInputs', False) else rp.read_yaml(path, label='ocp release-inputs.yaml')
         selected = validate_selection(config, inputs)
         saved = {'identity': identity, 'inputsCommit': release.git(repo, 'rev-parse', 'HEAD').stdout.strip(),
                  'inputsHash': fingerprint(inputs), 'selected': selected, 'sources': {}}
+        if config.get('seedTestInputs', False):
+            saved['seedTestInputs'] = True
     for scope, names in selected.items():
         if not names:
             continue
@@ -180,7 +182,8 @@ def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monot
             sleep(10)
     print('All selected actual pipelines passed; collecting one combined manifest', flush=True)
     return {'inputsCommit': saved['inputsCommit'], 'inputsHash': saved['inputsHash'],
-            'selected': saved['selected'], 'sources': saved['sources'], 'runs': completed}
+            'selected': saved['selected'], 'sources': saved['sources'], 'runs': completed,
+            **({'seedTestInputs': True} if saved.get('seedTestInputs') else {})}
 
 
 def collect_combined(config, inputs, input_commit, input_hash, scripts, captured):

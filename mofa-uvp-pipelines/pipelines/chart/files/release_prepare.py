@@ -132,6 +132,22 @@ def transport(repository, revision):
     return Catalog({'repository': repository, 'revision': revision, 'directory': 'foundation'})
 
 
+def stage_test_inputs(path, seed_path):
+    """Stage the requested test selection in the proposal; never push directly to ocp."""
+    seed = read_yaml(seed_path, projected_root=seed_path.parent, label='Mounted test input template')
+    previous = read_yaml(path) if path.exists() else {}
+    release = {**seed['release'], **previous.get('release', {})}
+    require(release.get('initialBaseline') is True and release.get('type') == 'normal',
+            'Automatic test inputs require the explicit initial normal trial')
+    require(type(release.get('databaseDependency')) is bool, 'databaseDependency must be a boolean')
+    prepared = {**previous, 'release': release, 'components': seed['components']}
+    prepared.pop('changes', None)  # Replace the obsolete component selector only.
+    if prepared != previous:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(prepared, sort_keys=False))
+    return prepared
+
+
 def selection(inputs):
     """Normalize the editable three-section input and retain old changes inputs."""
     if 'components' not in inputs:
@@ -229,6 +245,8 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
         repo = release_git.checkout(Path(directory))
         target_commit = release_git.git(repo, 'rev-parse', 'HEAD').stdout.strip()
         inputs_path = safe_path(repo, config['inputsFile'])
+        if captured and captured.get('seedTestInputs'):
+            stage_test_inputs(inputs_path, seed_path)
         if captured:
             require(target_commit == captured['inputsCommit'], 'Release ocp branch changed during builds; retain the successful child runs and review the input change')
         if existing:
@@ -249,6 +267,9 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
                 manifest = collect_combined(config, inputs, target_commit, fingerprint(inputs), scripts, captured)
             else:
                 manifest = collect(config, inputs, target_commit, fingerprint(inputs), scripts)
+            if captured and captured.get('seedTestInputs'):
+                manifest['inputs']['origin'] = 'proposal'
+                manifest['inputs']['baseCommit'] = target_commit
             manifest['preparation'] = {'runId': run_id, 'requestIdentity': request_identity, 'createdAt': datetime.now(timezone.utc).isoformat()}
             manifest = release_store.reserve(run_id, base_version, manifest)['manifest']
         # Recreate a missing seed deterministically on task retry without replacing existing inputs.

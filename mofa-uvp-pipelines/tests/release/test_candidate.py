@@ -183,6 +183,43 @@ class CandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'image differs'):
             rc.collect_combined(self.config, self.inputs, self.f.target, self.saved['inputsHash'], [], self.proof())
 
+    def test_prepare_stages_test_inputs_and_manifest_in_one_proposal_without_manual_commit(self):
+        self.config['seedTestInputs'] = True
+        original = {'release': {'type': 'normal', 'initialBaseline': True, 'databaseDependency': True},
+                    'changes': [{'type': 'application-foundation', 'component': '3scale'}], 'notes': 'preserve customer fields'}
+        (self.f.release / 'release-inputs.yaml').write_text(yaml.safe_dump(original))
+        self.f.git(self.f.release, 'add', '.')
+        self.f.git(self.f.release, 'commit', '-qm', 'existing customer input')
+        old_head = self.f.git(self.f.release, 'rev-parse', 'HEAD')
+        seed = ROOT / 'config/release/seed/release-inputs.yaml'
+        cluster = Cluster(self.saved, self.foundation)
+        saved = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster, seed_path=seed)
+        self.assertEqual(saved['selected'], {'backend':['acl-service'], 'frontend':['admin-portal'], 'foundation':['3scale']})
+        self.record_applications()
+        captured = rc.build_all(self.config, saved, UID, cluster, sleep=lambda _: None)
+        result = rp.prepare(self.config, '2.0.0', UID, self.f.API, seed_path=seed, captured=captured)
+        proposed = yaml.safe_load(self.f.git(self.f.release, 'show', 'release/proposals/'+UID+':release-inputs.yaml'))
+        self.assertEqual(proposed['notes'], 'preserve customer fields')
+        self.assertTrue(proposed['release']['databaseDependency'])
+        self.assertNotIn('changes', proposed)
+        self.assertEqual(proposed['components']['backend']['services'], ['acl-service'])
+        self.assertEqual(self.f.git(self.f.release, 'rev-parse', 'ocp'), old_head)
+        manifest = yaml.safe_load(self.f.git(self.f.release, 'show', 'release/proposals/'+UID+':'+result['manifest-path']))
+        self.assertEqual(manifest['inputs']['origin'], 'proposal')
+        self.assertEqual(manifest['inputs']['baseCommit'], old_head)
+        self.assertEqual(manifest['inputs']['sha256'], rp.fingerprint(proposed))
+        self.assertEqual(rp.prepare(self.config, '2.0.0', UID, self.f.API, seed_path=seed, captured=captured), result)
+
+    def test_readme_only_repository_needs_no_manual_input_commit(self):
+        self.config['seedTestInputs'] = True
+        self.f.git(self.f.release, 'rm', 'release-inputs.yaml')
+        self.f.git(self.f.release, 'commit', '-qm', 'README only')
+        cluster = Cluster(self.saved, self.foundation)
+        saved = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster,
+                              seed_path=ROOT / 'config/release/seed/release-inputs.yaml')
+        self.assertEqual(set(k for k, v in saved['selected'].items() if v), {'backend','frontend','foundation'})
+        self.assertFalse((self.f.release / 'release-inputs.yaml').exists())
+
     def test_editing_ocp_during_builds_blocks_proposal(self):
         captured = self.proof()
         (self.f.release / 'README.md').write_text('changed during build')

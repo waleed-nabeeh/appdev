@@ -256,6 +256,7 @@ foundationVersioning:
 releasePreparation:
   enabled: false
   runSelectedPipelines: false
+  seedTestInputs: false
   repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases
   revision: ocp
   inputsFile: release-inputs.yaml

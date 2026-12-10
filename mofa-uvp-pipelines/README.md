@@ -38,11 +38,11 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 | application-release-execute | Start approved release execution using the merged PR number |
 | application-release-execute-workflow | Verify approval, build approved application revisions and record preprod GitOps evidence |
 
-For the current combined test, commit `release-inputs.yaml` to `UnifiedVisa-Releases/ocp`
-with acl-service, admin-portal and 3scale enabled. Start `application-release-prepare`
-with base-version 1.0.0 and follow its child worker through the three selected flows
-and one final approval PR. No Execute run is needed for this artifact-first test.
-Versioning stays on master; Argo sync stays disabled. See [the exact inputs and run guide](config/release/README.md).
+For the current combined test, pull/upgrade and start `application-release-prepare`
+with base-version 1.0.0. It stages acl-service, admin-portal and 3scale inputs automatically,
+runs the selected pipelines and commits the input plus combined manifest in one PR.
+No manual input commit or Execute run is needed. Versioning stays master; Argo stays off.
+See [the automatic flow and run guide](config/release/README.md).
 
 The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
 result identifies the child fanout run; follow that run for the actual build result.

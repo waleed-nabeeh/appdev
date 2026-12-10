@@ -95,3 +95,6 @@ check(seed.dig('components','backend') == {'enabled'=>true,'services'=>['acl-ser
       seed.dig('components','foundation') == {'enabled'=>true,'components'=>['3scale']}, 'Wrong three-component trial selection')
 check(combined.fetch(['Pipeline','application-release-prepare'])['spec']['params'].map { |p| p['name'] } == ['base-version'], 'Do not require an Execute PR number or source SHA for this trial')
 puts 'PASS: single Prepare reuses complete combined flow with one ACL, one frontend and 3scale inputs'
+config = YAML.safe_load(combined.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
+check(config['seedTestInputs'] == true, 'Current Prepare must seed the test input automatically')
+puts 'PASS: automatic test inputs enabled; no manual ocp input commit required'
