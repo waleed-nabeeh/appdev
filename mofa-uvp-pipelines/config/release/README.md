@@ -38,7 +38,9 @@ existing per-build product snapshots are not approval records.
 Before preparing/merging the first execution PR, configure the Azure **ocp branch**:
 
 1. Enable a **blocking minimum reviewer policy** requiring at least one reviewer.
-2. Enable **reset approvals when new changes are pushed**.
+2. Enable **reset approvals when new changes are pushed** and disable **requestors
+   approving their own changes**. Execution requires an independent individual approval;
+   an aggregate group vote alone is insufficient.
 3. Assign the release-management reviewer(s), using Azure policy or
    releasePreparation.reviewers identity IDs in the shared values.
 4. Reviewers must select **Approve**. The PR author alone cannot satisfy execution.

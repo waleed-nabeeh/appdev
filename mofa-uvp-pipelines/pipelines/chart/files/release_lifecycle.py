@@ -55,15 +55,16 @@ def validate_approval(pr, config, pr_id, evaluations):
             'Azure omitted exact approved/merged commits')
     reviewers = pr.get('reviewers', [])
     creator = pr.get('createdBy', {}).get('id')
-    require(creator and any(r.get('id') != creator and r.get('vote', 0) >= 10 for r in reviewers), 'An independent approving reviewer is required')
+    require(creator and any(r.get('id') != creator and not r.get('isContainer', False) and r.get('vote', 0) >= 10 for r in reviewers), 'An independent approving reviewer is required')
     require(not any(r.get('vote', 0) < 0 or (r.get('isRequired') and r.get('vote', 0) < 10) for r in reviewers), 'A reviewer rejected or required approval is missing')
     for identity in config.get('reviewers', []):
         require(any(r.get('id') == identity and r.get('id') != creator and r.get('vote', 0) >= 10 for r in reviewers), 'Configured release reviewer has not approved')
     blocking = [e for e in evaluations if e.get('configuration', {}).get('isBlocking') is True and e['configuration'].get('isEnabled') is True]
     require(blocking and all(e.get('status') == 'approved' for e in blocking), 'Required Azure branch policies are missing or not approved')
     require(any(e['configuration'].get('settings', {}).get('minimumApproverCount', 0) >= 1 and
-                e['configuration']['settings'].get('resetOnSourcePush') is True for e in blocking),
-            'Require a blocking minimum-reviewer policy that resets approvals on source updates')
+                e['configuration']['settings'].get('resetOnSourcePush') is True and
+                e['configuration']['settings'].get('creatorVoteCounts') is False for e in blocking),
+            'Require blocking reviewer policy with approval reset on source updates and requester votes disabled')
     return match.group(1)
 
 

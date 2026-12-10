@@ -30,7 +30,7 @@ class LifecycleTest(unittest.TestCase):
                    'lastMergeSourceCommit': {'commitId': self.source_commit}, 'lastMergeCommit': {'commitId': self.merge_commit},
                    'reviewers': [{'id': 'reviewer', 'vote': 10}]}
         self.policies = [{'configuration': {'isBlocking': True, 'isEnabled': True,
-                          'settings': {'minimumApproverCount': 1, 'resetOnSourcePush': True}}, 'status': 'approved'}]
+                          'settings': {'minimumApproverCount': 1, 'resetOnSourcePush': True, 'creatorVoteCounts': False}}, 'status': 'approved'}]
         self.refs = {}
         self.calls = []
         owner = self
@@ -74,7 +74,8 @@ class LifecycleTest(unittest.TestCase):
 
     def test_active_pr_self_approval_bypass_and_policy_failure_are_blocked(self):
         variants = [dict(self.pr,status='active'), dict(self.pr, completionOptions={'bypassPolicy': True}),
-                    dict(self.pr, reviewers=[{'id':'author','vote':10}]), dict(self.pr,targetRefName='refs/heads/master')]
+                    dict(self.pr, reviewers=[{'id':'author','vote':10}]),
+                    dict(self.pr, reviewers=[{'id':'group','vote':10,'isContainer':True}]), dict(self.pr,targetRefName='refs/heads/master')]
         for pr in variants:
             with self.subTest(pr=pr), self.assertRaises(ValueError):
                 life.validate_approval(pr, self.config, 42, self.policies)
