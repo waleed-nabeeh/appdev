@@ -13,7 +13,6 @@ work="$SOURCE/coverity-$SERVICE"
 # Each TaskRun gets a clean idir, including task retries.
 rm -rf "$work"
 mkdir -p "$work"
-trap 'rm -f "$work/credential"' EXIT
 printf '{}\n' > "$work/coverity.json"
 run_stage() {
   local stage=$1 code=0 started=$SECONDS stage_pid monitor_pid
@@ -55,29 +54,18 @@ run_stage() {
 }
 if [[ "$SCOPE" = backend ]]; then
   [[ -f "$PROJECT" && "$PROJECT" != /* && "$PROJECT" != *..* ]] || { echo 'Invalid backend project.' >&2; exit 1; }
-  # Reuse the build Git Secret for the existing Azure NuGet feed, without
-  # writing credentials into source or passing passwords on command lines.
-  printf 'url=%s\n\n' "$SOURCE_URL" | GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-    GIT_ASKPASS=/bin/false git -c credential.helper= -c credential.useHttpPath=false \
-    -c "credential.helper=store --file=$GIT_CREDENTIALS/.git-credentials" credential fill > "$work/credential" 2>/dev/null
-  user=$(sed -n 's/^username=//p' "$work/credential")
-  password=$(sed -n 's/^password=//p' "$work/credential")
-  [[ -n "$user" && -n "$password" && "$user$password" != *';'* && "$user$password" != *$'\n'* && "$user$password" != *$'\r'* ]] || { echo 'Invalid NuGet credentials.' >&2; exit 1; }
-  export NuGetPackageSourceCredentials_MofaNuget="Username=$user;Password=$password;ValidAuthenticationTypes=Basic"
-  unset user password
-  rm -f "$work/credential"
-  run_stage restore dotnet restore "$PROJECT" --disable-parallel -p:NuGetAudit=false \
-    --verbosity "${COVERITY_DOTNET_VERBOSITY:-normal}" --tl:off
-  run_stage configure cov-configure --config "$work/compiler.xml" --cs
-  run_stage capture cov-build --config "$work/compiler.xml" --dir "$work/idir" \
-    dotnet build "$PROJECT" --no-restore --no-incremental --configuration Release -p:UseSharedCompilation=false \
-      --verbosity "${COVERITY_DOTNET_VERBOSITY:-normal}" --tl:off
-  unset NuGetPackageSourceCredentials_MofaNuget
+  test -d services/acl
+  echo 'Coverity ACL buildless C# capture: no dotnet restore or compilation; scope services/acl + shared.'
+  run_stage capture coverity capture --config "$work/coverity.json" --project-dir "$PWD" --dir "$work/idir" \
+    --disable-build-command-inference --language csharp --file-include-regex '(services/acl/|shared/)'
 else
   test -d apps/admin-portal
   run_stage capture coverity capture --config "$work/coverity.json" --project-dir "$PWD" --dir "$work/idir" \
     --disable-build-command-inference --language javascript --file-include-regex '(apps/admin-portal/|libs/)'
 fi
+captured=$(sed -nE 's/^[[:space:]]*FILES CAPTURED:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$work/capture.log" | tail -1)
+[[ "$captured" =~ ^[0-9]+$ && "$captured" -gt 0 ]] || { echo 'Capture did not report a positive file count; refusing an empty or unverified scan.' >&2; exit 1; }
+printf 'Coverity capture verified: %s files (%s).\n' "$captured" "$SERVICE"
 run_stage analysis cov-analyze --dir "$work/idir" --strip-path "$PWD"
 if [[ "$UPLOAD" = true ]]; then
   [[ "$SERVER_URL" = https://* && -n "$STREAM" ]] || { echo 'HTTPS server URL and stream are required for upload.' >&2; exit 1; }

@@ -280,7 +280,6 @@ releaseLifecycle:
 
 # Trial: ACL + admin-portal source analysis. Server upload needs admin credentials/streams.
 coverity:
-  dotnetVerbosity: detailed
   streamLogs: true
   enabled: true
   image: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/coverity-pipeline-tools:2026.3.0-2

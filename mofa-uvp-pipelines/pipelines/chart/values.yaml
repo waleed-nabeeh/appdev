@@ -273,7 +273,6 @@ releaseLifecycle:
 
 # Initial Coverity SAST scope only; enable after loading/pushing the licensed image.
 coverity:
-  dotnetVerbosity: normal
   streamLogs: false
   enabled: false
   image: ""

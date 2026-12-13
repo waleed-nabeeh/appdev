@@ -20,12 +20,10 @@ spec:
     - {name: service, type: string}
     - {name: project, type: string}
     - {name: source-commit, type: string}
-    - {name: source-url, type: string}
     - {name: run-name, type: string}
     - {name: stream, type: string, default: ""}
   workspaces:
     - {name: source}
-    - {name: git-credentials}
   volumes:
     - name: coverity-auth
       secret:
@@ -38,15 +36,12 @@ spec:
         - {name: coverity-auth, mountPath: /coverity-auth, readOnly: true}
       env:
         - {name: SOURCE, value: $(workspaces.source.path)}
-        - {name: GIT_CREDENTIALS, value: $(workspaces.git-credentials.path)}
         - {name: SCOPE, value: $(params.scope)}
         - {name: SERVICE, value: $(params.service)}
         - {name: PROJECT, value: $(params.project)}
         - {name: SOURCE_COMMIT, value: $(params.source-commit)}
-        - {name: SOURCE_URL, value: $(params.source-url)}
         - {name: RUN_NAME, value: $(params.run-name)}
         - {name: STREAM, value: $(params.stream)}
-        - {name: COVERITY_DOTNET_VERBOSITY, value: {{ .Values.coverity.dotnetVerbosity | quote }}}
         - {name: COVERITY_STREAM_LOGS, value: {{ .Values.coverity.streamLogs | quote }}}
         - {name: UPLOAD, value: {{ .Values.coverity.upload.enabled | quote }}}
         - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}

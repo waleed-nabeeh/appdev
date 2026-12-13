@@ -17,6 +17,7 @@ class CoverityScan(unittest.TestCase):
         self.source = self.root / 'source'
         (self.source / 'apps/admin-portal').mkdir(parents=True)
         (self.source / 'acl.csproj').touch()
+        (self.source / 'services/acl').mkdir(parents=True)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.auth = self.root / 'auth'
@@ -33,6 +34,7 @@ if [[ "${EMIT_PROGRESS:-false}" = true && "${0##*/}" != git ]]; then echo "${0##
 if [[ "${0##*/}" = "${SLOW_TOOL:-}" ]]; then
  echo "private-tool-detail"; sleep 3
 fi
+if [[ "${0##*/}" = coverity && "${OMIT_COUNT:-false}" != true ]]; then echo "    FILES CAPTURED: ${CAPTURE_COUNT:-2}"; fi
 [[ "${0##*/}" != "${FAIL_TOOL:-}" ]]
 ''')
             p.chmod(0o700)
@@ -79,15 +81,23 @@ fi
         self.assertIn('(apps/admin-portal/|libs/)', calls)
         self.assertNotIn('cov-commit-defects', calls)
 
-    def test_backend_captures_real_build(self):
-        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj', COVERITY_DOTNET_VERBOSITY='detailed')
+    def test_backend_buildless_skips_restore_build_and_feed_credentials(self):
+        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj')
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls.read_text()
-        self.assertIn('dotnet restore acl.csproj', calls)
-        self.assertEqual(calls.count('--verbosity detailed --tl:off'), 2)
-        self.assertIn('dotnet build acl.csproj --no-restore --no-incremental', calls)
-        self.assertNotIn('private-token', r.stdout + r.stderr + calls)
-        self.assertFalse((self.root / 'coverity-acl-service/credential').exists())
+        self.assertIn('--disable-build-command-inference --language csharp', calls)
+        self.assertIn('(services/acl/|shared/)', calls)
+        self.assertNotIn('dotnet', calls)
+        self.assertNotIn('credential fill', calls)
+        self.assertIn('Coverity capture verified: 2 files', r.stdout)
+
+    def test_empty_or_missing_capture_summary_blocks_analysis(self):
+        for settings in [dict(CAPTURE_COUNT='0'), dict(OMIT_COUNT='true')]:
+            with self.subTest(settings=settings):
+                self.calls.unlink(missing_ok=True)
+                r = self.run_scan(**settings)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn('cov-analyze', self.calls.read_text())
 
     def test_wrong_commit_stops_before_capture(self):
         self.assertNotEqual(self.run_scan(ACTUAL_SHA='b' * 40).returncode, 0)

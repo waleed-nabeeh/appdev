@@ -201,25 +201,29 @@ In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal
 Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
 elapsed time and private log size. This shows activity, not a completion percentage.
 For the current debugging trial, `coverity.streamLogs: true` streams complete tool
-stdout/stderr through tee while retaining stage logs. Current
-`coverity.dotnetVerbosity: detailed` also enables .NET restore/build target and
-NuGet activity output; `--tl:off` uses plain console output. A heartbeat with an
-unchanged log size means the tool has produced no further output, not that capture
-or analysis has started. The restore stage must finish first. This includes tool progress,
+stdout/stderr through tee while retaining stage logs. This includes tool progress,
 warnings and errors and can include source paths/feed details. Shell tracing stays
 off and passwords are never passed on command lines. Set streamLogs=false later
 to return to private tool logs with only stage timing/heartbeats in the console.
 Private diagnostic logs and idir are retained at the source workspace root under
-`coverity-<service>/` (outside the image build checkout). They can contain source or
-feed details; do not paste full logs publicly. A Task retry recreates its own idir.
-The scanner image needs node ephemeral storage for its ~10.1 GB unpacked size;
-source PVCs also need room for .NET restore/build and analysis intermediates. ACL
-runs a local instrumented .NET build even when the ordinary image build uses DMZ:
-Hub pods therefore need the existing NuGet/feed/proxy access. The task reuses the
-Git Secret for the `MofaNuget` feed when that source is configured in the repo.
-It does not copy dependencies from the remote image build. Frontend captures
-`apps/admin-portal` plus shared `libs`, using buildless JavaScript/TypeScript capture.
-It does not run npm install and this does not replace the existing Angular build.
+`coverity-<service>/` (outside the image build checkout). A Task retry recreates its
+own idir. The scanner image needs ephemeral storage for ~10.1 GB unpacked, plus
+source PVC capacity for analysis intermediates.
+
+ACL now uses C# **buildless** capture on Hub, limited to `services/acl/` and shared
+`shared/` source. There is no `dotnet restore`, application compilation or Git/NuGet
+credential binding in the scan Task. Automatic build-command inference is disabled.
+The ordinary application image build remains on its existing DMZ path. Coverity can
+still attempt its own dependency discovery; unreachable feeds may cause warnings
+and reduced type resolution. The offline test demonstrated best-effort capture and
+analysis despite an unavailable package reference. This is not a guarantee of equal
+coverage to instrumenting the real build. Review capture warnings and analyzed-file
+counts on the full ACL project before treating it as a release quality gate.
+
+Frontend stays buildless, capturing `apps/admin-portal` plus shared `libs`, without
+npm install. This does not replace the Angular build. BOTH scan paths require a
+positive `FILES CAPTURED` count from the pinned 2026.3 CLI summary before analysis;
+zero or missing capture counts fail rather than report a successful empty scan.
 
 ### Server upload authentication
 
@@ -271,12 +275,12 @@ Confirm the resulting snapshots in those streams show the pinned source SHA.
 Upload failures fail the scan task. Defect severity thresholds and the enterprise
 quality gate must be agreed/configured separately; no threshold is invented here.
 
-Local evidence: actual licensed .NET smoke capture+analysis passed; actual licensed
-buildless capture+analysis analyzed two synthetic TypeScript files. Installed
-2026.3 help verified capture, TLS, authentication and password-file flags. Exact
-2026.3 web documentation could not be fetched; latest docs were not treated as
-version compatibility proof. Full customer projects, server connectivity/upload,
-Angular 21/TypeScript 5.9 coverage, and defect gating remain to be validated.
+Local evidence: licensed buildless C# capture and analysis with network disabled
+captured/analyzed two C# files despite an unavailable NuGet package reference. The
+frontend synthetic test captured/analyzed two TypeScript files. Installed 2026.3
+CLI help/schema and official [2026.3 support matrix](https://docs.blackduck.com/r/coverity/2026.3/coverity-documentation/point-and-scan-and-the-cli-support-matrix.html)
+confirm full-client C# buildless support. Full customer projects, server upload,
+Angular 21/TypeScript 5.9 coverage and defect gating remain unvalidated.
 To disable the trial, set `coverity.enabled: false` and upgrade the same release.
 
 ### Temporary chart-managed username/password Secret
