@@ -1,0 +1,110 @@
+"""Exercise orchestration/failure handling; real compiler tests are separate."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[2] / 'pipelines/chart/files/coverity-scan.sh'
+SHA = 'a' * 40
+
+
+class CoverityScan(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / 'source'
+        (self.source / 'apps/admin-portal').mkdir(parents=True)
+        (self.source / 'acl.csproj').touch()
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.auth = self.root / 'auth'
+        self.auth.mkdir()
+        self.calls = self.root / 'calls'
+        for tool in ('git', 'dotnet', 'coverity', 'cov-configure', 'cov-build', 'cov-analyze', 'cov-commit-defects'):
+            p = self.bin / tool
+            p.write_text('''#!/bin/bash
+printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [[ "${0##*/}" = git ]]; then
+ if [[ "$*" = *rev-parse* ]]; then echo "$ACTUAL_SHA"; else printf 'username=test\\npassword=private-token\\n'; fi
+fi
+[[ "${0##*/}" != "${FAIL_TOOL:-}" ]]
+''')
+            p.chmod(0o700)
+        self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
+                        SOURCE=str(self.root), GIT_CREDENTIALS=str(self.root), SCOPE='frontend',
+                        SERVICE='admin-portal', PROJECT='admin-portal', SOURCE_COMMIT=SHA,
+                        ACTUAL_SHA=SHA, SOURCE_URL='https://git.example/repo', RUN_NAME='test-run',
+                        STREAM='existing-stream', UPLOAD='false', SERVER_URL='https://coverity.example:8443',
+                        COVERITY_AUTH_DIR=str(self.auth), CALLS=str(self.calls))
+
+    def run_scan(self, **changes):
+        return subprocess.run(['bash', str(SCRIPT)], env=dict(self.env, **changes), capture_output=True, text=True)
+
+    def test_frontend_local_no_upload(self):
+        r = self.run_scan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls.read_text()
+        self.assertIn('--disable-build-command-inference --language javascript', calls)
+        self.assertIn('(apps/admin-portal/|libs/)', calls)
+        self.assertNotIn('cov-commit-defects', calls)
+
+    def test_backend_captures_real_build(self):
+        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls.read_text()
+        self.assertIn('dotnet restore acl.csproj', calls)
+        self.assertIn('dotnet build acl.csproj --no-restore --no-incremental', calls)
+        self.assertNotIn('private-token', r.stdout + r.stderr + calls)
+        self.assertFalse((self.root / 'coverity-acl-service/credential').exists())
+
+    def test_wrong_commit_stops_before_capture(self):
+        self.assertNotEqual(self.run_scan(ACTUAL_SHA='b' * 40).returncode, 0)
+        self.assertNotIn('capture', self.calls.read_text())
+
+    def test_unselected_service_refused(self):
+        self.assertNotEqual(self.run_scan(SERVICE='applicant-portal').returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_capture_and_analysis_fail_closed(self):
+        for tool in ('coverity', 'cov-analyze'):
+            with self.subTest(tool=tool):
+                r = self.run_scan(FAIL_TOOL=tool, UPLOAD='true')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn('cov-commit-defects', self.calls.read_text())
+
+    def test_key_upload_uses_tls_and_source_sha(self):
+        (self.auth / 'auth-key').write_text('private-key')
+        (self.auth / 'ca.crt').write_text('test-ca')
+        r = self.run_scan(UPLOAD='true')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls.read_text()
+        self.assertIn('--version ' + SHA, calls)
+        self.assertIn('--on-new-cert distrust', calls)
+        self.assertIn('--certs ' + str(self.auth / 'ca.crt'), calls)
+        self.assertIn('--auth-key-file ' + str(self.auth / 'auth-key'), calls)
+        self.assertNotIn('private-key', calls + r.stdout + r.stderr)
+
+    def test_password_upload_no_password_argument(self):
+        (self.auth / 'username').write_text('scanner')
+        (self.auth / 'password').write_text('secret-password')
+        r = self.run_scan(UPLOAD='true')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('--user scanner', self.calls.read_text())
+        self.assertNotIn('secret-password', self.calls.read_text() + r.stdout + r.stderr)
+
+    def test_missing_auth_or_http_refused(self):
+        self.assertNotEqual(self.run_scan(UPLOAD='true').returncode, 0)
+        self.assertNotEqual(self.run_scan(UPLOAD='true', SERVER_URL='http://insecure').returncode, 0)
+        self.assertNotIn('cov-commit-defects', self.calls.read_text())
+
+    def test_upload_failure_blocks_success(self):
+        (self.auth / 'auth-key').write_text('private-key')
+        r = self.run_scan(UPLOAD='true', FAIL_TOOL='cov-commit-defects')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('server upload completed', r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

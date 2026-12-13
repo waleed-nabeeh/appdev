@@ -177,3 +177,93 @@ Run `ruby scripts/validate.rb` from the repository root with the documented tool
 prerequisites. Local checks cannot establish live Azure hooks, registry policies,
 Argo health, runtime Secrets or application flows; verify these in the target
 environment after installation.
+
+## Coverity SAST trial — ACL and admin-portal
+
+The shared `values.yaml` enables `coverity.enabled` for exactly `acl-service` and
+`admin-portal`. Other lanes and 3scale retain their existing stages. The flow is
+clone pinned source -> optional existing unit tests -> Coverity capture/analysis
+-> existing image build -> RHACS scan/gate -> sign -> GitOps/versioning. The
+selected-only dispatcher retains Coverity only when its matching service is selected.
+Capture/analysis failures block the lane and therefore the combined release PR.
+This is Coverity source SAST, separate from RHACS container-image scanning and
+Black Duck SCA. Successful analysis alone does not enforce a defect-count policy.
+
+First load/push `coverity-pipeline-tools:2026.3.0-2` using the delivered loader,
+then pull develop and apply the usual Helm upgrade with this same values file.
+Start `application-backend-build` with `services: acl-service`, then
+`application-frontend-build` with `services: admin-portal`. Keep their current
+preprod sources. These are normal artifact/GitOps-writing pipelines; for a combined
+release test use the existing `application-release-prepare`, base-version `1.0.0`,
+which includes both services and 3scale. No separate validation mode is introduced.
+
+In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal`.
+Private diagnostic logs and idir are retained at the source workspace root under
+`coverity-<service>/` (outside the image build checkout). They can contain source or
+feed details; do not paste full logs publicly. A Task retry recreates its own idir.
+The scanner image needs node ephemeral storage for its ~10.1 GB unpacked size;
+source PVCs also need room for .NET restore/build and analysis intermediates. ACL
+runs a local instrumented .NET build even when the ordinary image build uses DMZ:
+Hub pods therefore need the existing NuGet/feed/proxy access. The task reuses the
+Git Secret for the `MofaNuget` feed when that source is configured in the repo.
+It does not copy dependencies from the remote image build. Frontend captures
+`apps/admin-portal` plus shared `libs`, using buildless JavaScript/TypeScript capture.
+It does not run npm install and this does not replace the existing Angular build.
+
+### Server upload authentication
+
+No server credential is needed while `coverity.upload.enabled: false` (current
+trial setting). The license enables analysis; server credentials authorize uploading
+results. An auth-key FILE is optional: use either an admin-issued authentication
+key OR a permitted scanner username/password. Do not paste credentials into values.
+Create the same Secret name configured in `coverity.authSecretName`:
+
+```bash
+# Option A: admin-issued authentication key; paths are private local files.
+oc -n devops create secret generic coverity-auth \
+  --from-file=auth-key=/secure/path/auth-key \
+  --from-file=ca.crt=/secure/path/mofa-ca-chain.pem
+
+# OR option B: username/password, if enabled by the Coverity administrator.
+# The password file should have no trailing newline.
+oc -n devops create secret generic coverity-auth \
+  --from-file=username=/secure/path/username \
+  --from-file=password=/secure/path/password \
+  --from-file=ca.crt=/secure/path/mofa-ca-chain.pem
+```
+
+If the Secret is already managed by Vault/External Secrets, update that source
+instead. Do not create both options as separate Secrets. `ca.crt` is optional only
+if the server certificate is already trusted. TLS verification stays enabled;
+new certificates are not blindly trusted. Passwords use COVERITY_PASSPHRASE_FILE,
+not process arguments. Auth keys take precedence if both methods are present.
+
+Have the admin provide TWO existing Coverity stream names and scan-upload
+permissions for the chosen identity. Set the actual names in this same values file:
+
+```yaml
+coverity:
+  upload:
+    enabled: true
+    url: https://sit-bal-sasa-rp.mofa.gov.sa:8443
+  streams:
+    backend: "<existing ACL stream name>"
+    frontend: "<existing admin-portal stream name>"
+```
+
+Merge these keys into the existing block; retain image/enabled/authSecretName.
+Apply the usual Helm upgrade again and rerun the two selected service pipelines.
+No automatic creation of server projects/streams. The installed 2026.3 command
+help supports HTTPS upload via --url; the legacy commit protocol/port 9090 is
+marked deprecated. Server-side HTTPS upload availability still needs a live test.
+Confirm the resulting snapshots in those streams show the pinned source SHA.
+Upload failures fail the scan task. Defect severity thresholds and the enterprise
+quality gate must be agreed/configured separately; no threshold is invented here.
+
+Local evidence: actual licensed .NET smoke capture+analysis passed; actual licensed
+buildless capture+analysis analyzed two synthetic TypeScript files. Installed
+2026.3 help verified capture, TLS, authentication and password-file flags. Exact
+2026.3 web documentation could not be fetched; latest docs were not treated as
+version compatibility proof. Full customer projects, server connectivity/upload,
+Angular 21/TypeScript 5.9 coverage, and defect gating remain to be validated.
+To disable the trial, set `coverity.enabled: false` and upgrade the same release.

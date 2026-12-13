@@ -277,3 +277,15 @@ releaseCandidate:
 # Keep approval-first execution installed for later; the current combined test needs no Execute run.
 releaseLifecycle:
   enabled: true
+
+# Trial: ACL + admin-portal source analysis. Server upload needs admin credentials/streams.
+coverity:
+  enabled: true
+  image: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/coverity-pipeline-tools:2026.3.0-2
+  authSecretName: coverity-auth
+  upload:
+    enabled: false
+    url: https://sit-bal-sasa-rp.mofa.gov.sa:8443
+  streams:
+    backend: ""
+    frontend: ""

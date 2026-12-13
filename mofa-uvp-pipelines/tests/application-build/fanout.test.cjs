@@ -10,6 +10,7 @@ function rendered(extra = []) {
   const docs = []; yaml.loadAll(output, d => { if (d) docs.push(d); }); return docs;
 }
 const documents = rendered();
+const coverityDisabled = rendered(['--set', 'coverity.enabled=false']);
 const allBackend = rendered(['--set-json', 'backendBuild.selectedServices=[]']);
 const frontendTestsEnabled = rendered(['--set', 'frontendRelease.testsEnabled=true']);
 const backendTestsEnabled = rendered(['--set', 'backendBuild.testsEnabled=true']);
@@ -34,7 +35,8 @@ function verify(docs, scope, count) {
   check(JSON.stringify(defaults) === JSON.stringify(values), 'Prepared PipelineRun must contain matching editable defaults');
   const tasks = spec.tasks;
   const testsEnabled = config.testsEnabled !== false;
-  check(tasks.length === 2 + count * (testsEnabled ? 6 : 5), 'Only selected lanes plus selection and GitOps');
+  const sastCount = selected.filter(name => template.spec.tasks.some(t => t.name === 'coverity-' + name)).length;
+  check(tasks.length === 2 + count * (testsEnabled ? 6 : 5) + sastCount, 'Only selected lanes plus selection and GitOps');
   check(tasks[0].name === 'dispatch-service-selection' && tasks.at(-1).name === 'update-gitops', 'Selection to GitOps graph');
   check(tasks[0].params.find(p => p.name === 'expected-services').value === selected.join(','), 'Must reject selection edits after graph preparation');
   check(tasks.every(t => !t.when), 'No skipped/unselected lanes');
@@ -71,12 +73,17 @@ function verify(docs, scope, count) {
     const build = tasks.find(t => t.name === 'build-' + service);
     check(build.taskRef.name === 'build-image-dmz', 'Every selected customer lane must build on DMZ');
     check(Boolean(unit) === testsEnabled, 'Test presence must follow the scope configuration');
-    check(build.runAfter.join() === (testsEnabled ? 'test-' : 'clone-') + service, 'Build must follow the active preceding stage');
+    const sast = tasks.find(t => t.name === 'coverity-' + service);
+    if (sast) check(sast.runAfter.join() === (testsEnabled ? 'test-' : 'clone-') + service, 'SAST follows source/tests');
+    check(build.runAfter.join() === (sast ? 'coverity-' : testsEnabled ? 'test-' : 'clone-') + service, 'Build must follow the active preceding stage');
     check(tasks.find(t => t.name === 'clone-' + service).params.find(p => p.name === 'url').value === '$(params.source-url)', 'Editable source-url must reach every clone');
     check(tasks.find(t => t.name === 'build-' + service).params.find(p => p.name === 'build-args').value.join() === (scope === 'backend' ? 'CERT_KEYWORD=$(params.env)' : 'BUILD_ENVIRONMENT=$(params.env)'), 'env must reach every build argument');
   }
   return {run, config, template, selected};
 }
+verify(coverityDisabled, 'backend', 1);
+verify(coverityDisabled, 'frontend', 1);
+check(!coverityDisabled.some(d => d.kind === 'Task' && d.metadata.name === 'application-coverity-scan'), 'Disabled SAST must add no task');
 for (const count of [1, 2, 17]) verify(documents, 'backend', count);
 for (const count of [1, 2, 3]) verify(documents, 'frontend', count);
 for (const count of [1, 2, 3]) verify(frontendTestsEnabled, 'frontend', count);
@@ -164,7 +171,7 @@ async function renderedLaunch(scope, mode, services, paths, expected, blocked = 
   const prepared = source.params.find(p => p.name === 'expected-services').value;
   check(received === expected.join(',') && received === prepared, 'Service selection guard would fail after nested substitution');
   const stageCount = config.testsEnabled === false ? 5 : 6;
-  check(params.services === expected.join(',') && created.spec.pipelineSpec.tasks.length === 2 + expected.length * stageCount, 'Generated graph includes unselected lanes');
+  check(params.services === expected.join(',') && created.spec.pipelineSpec.tasks.length === 2 + expected.length * stageCount + expected.filter(name => template.spec.tasks.some(t => t.name === 'coverity-' + name)).length, 'Generated graph includes unselected lanes');
 }
 module.exports = (async () => {
   await renderedLaunch('backend', 'diff', '', ['shared/Common.cs'], [], true);
@@ -182,7 +189,7 @@ module.exports = (async () => {
     check(method === 'POST' && path.endsWith('/pipelineruns'), 'Expected exactly one build run create'); creates++; return body;
   };
   const created = await launchFanout(api, config, selected, commit, 'test', dispatcher);
-  check(creates === 1 && created.spec.pipelineSpec.tasks.length === 12, 'Two services must create one run with two complete lanes');
+  check(creates === 1 && created.spec.pipelineSpec.tasks.length === run.spec.pipelineSpec.tasks.length, 'Two services must create one run with two complete lanes');
   check(await launchFanout(() => { throw Error('No API needed'); }, config, [], commit, 'test', dispatcher) === null, 'Empty PR diff is a no-op');
   const conflictApi = async (method, path) => {
     if (path.endsWith('/pipelines/' + config.fanoutPipeline)) return template;

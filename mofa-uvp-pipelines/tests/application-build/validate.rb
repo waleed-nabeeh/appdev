@@ -78,6 +78,7 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   config['catalog'].each do |service|
     name = service['name']
     stages = %w[clone build scan gate sign]
+    stages.insert(1, 'coverity') if %w[acl-service admin-portal].include?(name)
     lane = [versioned ? 'reserve-versions' : 'resolve-source'] + stages.map { |stage| "#{stage}-#{name}" }
     lane.each_cons(2) { |a, b| check(fanout['tasks'].find { |t| t['name'] == b }['runAfter'] == [a], 'Broken working lane') }
     unit = fanout['tasks'].find { |t| t['name'] == 'test-' + name }
@@ -237,7 +238,9 @@ enabled_documents = YAML.load_stream(enabled_output).compact
     check(unit['taskRef']['name'] == expected, 'Restored tests must use the existing scope Task')
     check(scope == 'frontend' ? unit['onError'] == 'continue' : !unit.key?('onError'), 'Restored test failure policy must be preserved')
     build = enabled_spec['tasks'].find { |t| t['name'] == unit['name'].sub(/^test-/, 'build-') }
-    check(build['runAfter'] == [unit['name']], 'Restored tests must precede build')
+    sast = enabled_spec['tasks'].find { |t| t['name'] == unit['name'].sub(/^test-/, 'coverity-') }
+    check(build['runAfter'] == [sast ? sast['name'] : unit['name']], 'Restored tests must precede build')
+    check(sast['runAfter'] == [unit['name']], 'SAST must follow restored tests') if sast
   end
 end
 [['frontendRelease.selectedServices', '["wrong-portal"]'], ['frontendRelease.selectedServices', '["admin-portal","admin-portal"]'], ['frontendRelease.dispatch.maxParallel', '0']].each do |key, value|

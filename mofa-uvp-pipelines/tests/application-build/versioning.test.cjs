@@ -179,7 +179,7 @@ module.exports = (async () => {
       const run = makeFanoutRun(template, cfg, selected, commit, 'test',
         {metadata: {namespace: 'devops', name: 'launcher', uid: '12345678-abcd-1234-abcd-123456789abc'}});
       const tasks = run.spec.pipelineSpec.tasks;
-      assert.equal(tasks.length, 4 + 5 * count);
+      assert.equal(tasks.length, 4 + 5 * count + selected.filter(name => template.spec.tasks.some(t => t.name === 'coverity-' + name)).length);
       assert.equal(tasks.at(-1).name, 'record-versions');
       assert(tasks.some(t => t.name === 'reserve-versions'));
       for (const name of selected) {

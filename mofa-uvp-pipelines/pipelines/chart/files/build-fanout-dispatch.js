@@ -31,6 +31,10 @@ function makeFanoutRun(template, config, selected, commit, revision, dispatcher,
       names.add(taskName);
     }
   }
+  // Optional SAST stages must survive selected-service graph pruning.
+  for (const name of selected) {
+    if (spec.tasks.some(t => t.name === 'coverity-' + name)) names.add('coverity-' + name);
+  }
   spec.tasks = spec.tasks.filter(t => names.has(t.name));
   check(spec.tasks.some(t => t.name === 'resolve-source'), 'Missing source resolution');
   const update = spec.tasks.find(t => t.name === 'update-gitops');

@@ -237,8 +237,25 @@ spec:
           workspace: npm-auth
 {{- end }}
 {{- end }}
-    - name: build-{{ $service.name }}
+{{- $coverity := and $root.Values.coverity.enabled (or (and (not $frontend) (eq $service.name "acl-service")) (and $frontend (eq $service.name "admin-portal"))) }}
+{{- if $coverity }}
+    - name: coverity-{{ $service.name }}
       runAfter: [{{ ternary "test" "clone" $testsEnabled }}-{{ $service.name }}]
+      taskRef: {name: application-coverity-scan}
+      params:
+        - {name: scope, value: {{ $scope | quote }}}
+        - {name: service, value: {{ $service.name | quote }}}
+        - {name: project, value: {{ $service.project | quote }}}
+        - {name: source-commit, value: $(tasks.resolve-source.results.commit)}
+        - {name: source-url, value: $(params.source-url)}
+        - {name: run-name, value: $(context.pipelineRun.name)}
+        - {name: stream, value: {{ index $root.Values.coverity.streams $scope | quote }}}
+      workspaces:
+        - {name: source, workspace: source-{{ $service.name }}}
+        - {name: git-credentials, workspace: git-credentials}
+{{- end }}
+    - name: build-{{ $service.name }}
+      runAfter: [{{ if $coverity }}coverity{{ else }}{{ ternary "test" "clone" $testsEnabled }}{{ end }}-{{ $service.name }}]
       taskRef:
         name: {{ ternary "build-image-dmz" "build-image" (and $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds) }}
       params:

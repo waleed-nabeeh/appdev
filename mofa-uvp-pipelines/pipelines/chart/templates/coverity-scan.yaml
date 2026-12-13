@@ -1,0 +1,61 @@
+{{- if .Values.coverity.enabled }}
+{{- if not .Values.applicationBuild.singleRun }}
+{{- fail "Coverity trial requires applicationBuild.singleRun" }}
+{{- end }}
+{{- if .Values.coverity.upload.enabled }}
+{{- if not (hasPrefix "https://" .Values.coverity.upload.url) }}
+{{- fail "Coverity upload requires an HTTPS URL" }}
+{{- end }}
+{{- $_ := required "coverity.streams.backend is required for upload" .Values.coverity.streams.backend }}
+{{- $_ := required "coverity.streams.frontend is required for upload" .Values.coverity.streams.frontend }}
+{{- end }}
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: application-coverity-scan
+  namespace: {{ .Release.Namespace }}
+spec:
+  params:
+    - {name: scope, type: string}
+    - {name: service, type: string}
+    - {name: project, type: string}
+    - {name: source-commit, type: string}
+    - {name: source-url, type: string}
+    - {name: run-name, type: string}
+    - {name: stream, type: string, default: ""}
+  workspaces:
+    - {name: source}
+    - {name: git-credentials}
+  volumes:
+    - name: coverity-auth
+      secret:
+        secretName: {{ .Values.coverity.authSecretName | quote }}
+        optional: true
+  steps:
+    - name: scan
+      image: {{ required "coverity.image is required when Coverity is enabled" .Values.coverity.image | quote }}
+      volumeMounts:
+        - {name: coverity-auth, mountPath: /coverity-auth, readOnly: true}
+      env:
+        - {name: SOURCE, value: $(workspaces.source.path)}
+        - {name: GIT_CREDENTIALS, value: $(workspaces.git-credentials.path)}
+        - {name: SCOPE, value: $(params.scope)}
+        - {name: SERVICE, value: $(params.service)}
+        - {name: PROJECT, value: $(params.project)}
+        - {name: SOURCE_COMMIT, value: $(params.source-commit)}
+        - {name: SOURCE_URL, value: $(params.source-url)}
+        - {name: RUN_NAME, value: $(params.run-name)}
+        - {name: STREAM, value: $(params.stream)}
+        - {name: UPLOAD, value: {{ .Values.coverity.upload.enabled | quote }}}
+        - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}
+{{- range $key := list "HTTP_PROXY" "HTTPS_PROXY" "NO_PROXY" }}
+        - name: {{ $key }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ $.Values.proxy.secretName }}
+              key: {{ $key }}
+              optional: true
+{{- end }}
+      script: |
+{{ .Files.Get "files/coverity-scan.sh" | indent 8 }}
+{{- end }}
