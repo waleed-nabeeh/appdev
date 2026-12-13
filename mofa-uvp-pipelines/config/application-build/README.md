@@ -198,6 +198,9 @@ release test use the existing `application-release-prepare`, base-version `1.0.0
 which includes both services and 3scale. No separate validation mode is introduced.
 
 In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal`.
+Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
+elapsed time and private log size. This shows activity, not a completion percentage.
+Tool output remains private to avoid exposing source/feed/credential data.
 Private diagnostic logs and idir are retained at the source workspace root under
 `coverity-<service>/` (outside the image build checkout). They can contain source or
 feed details; do not paste full logs publicly. A Task retry recreates its own idir.

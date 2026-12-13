@@ -29,6 +29,9 @@ printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
 if [[ "${0##*/}" = git ]]; then
  if [[ "$*" = *rev-parse* ]]; then echo "$ACTUAL_SHA"; else printf 'username=test\\npassword=private-token\\n'; fi
 fi
+if [[ "${0##*/}" = "${SLOW_TOOL:-}" ]]; then
+ echo "private-tool-detail"; sleep 3
+fi
 [[ "${0##*/}" != "${FAIL_TOOL:-}" ]]
 ''')
             p.chmod(0o700)
@@ -41,6 +44,16 @@ fi
 
     def run_scan(self, **changes):
         return subprocess.run(['bash', str(SCRIPT)], env=dict(self.env, **changes), capture_output=True, text=True)
+
+    def test_progress_heartbeat_preserves_private_logs(self):
+        r = self.run_scan(SLOW_TOOL='coverity', COVERITY_HEARTBEAT_SECONDS='1')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Coverity capture started: admin-portal', r.stdout)
+        self.assertIn('Coverity capture running: admin-portal', r.stdout)
+        self.assertIn('Coverity capture passed: admin-portal', r.stdout)
+        self.assertIn('bytes)', r.stdout)
+        self.assertNotIn('private-tool-detail', r.stdout + r.stderr)
+        self.assertIn('private-tool-detail', (self.root / 'coverity-admin-portal/capture.log').read_text())
 
     def test_frontend_local_no_upload(self):
         r = self.run_scan()

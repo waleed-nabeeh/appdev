@@ -16,15 +16,37 @@ mkdir -p "$work"
 trap 'rm -f "$work/credential"' EXIT
 printf '{}\n' > "$work/coverity.json"
 run_stage() {
-  local stage=$1 code=0
+  local stage=$1 code=0 started=$SECONDS stage_pid monitor_pid
   shift
-  "$@" > "$work/$stage.log" 2>&1 || code=$?
+  printf '[%s] Coverity %s started: %s (private log: %s/%s.log)\n' "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$work" "$stage"
+  "$@" > "$work/$stage.log" 2>&1 &
+  stage_pid=$!
+  (
+    # Keep console output bounded and free of source/feed/authentication data.
+    trap - EXIT
+    sleeper=''
+    trap '[[ -z "$sleeper" ]] || kill "$sleeper" 2>/dev/null || true' EXIT
+    trap 'exit 0' TERM INT
+    while kill -0 "$stage_pid" 2>/dev/null; do
+      sleep "${COVERITY_HEARTBEAT_SECONDS:-15}" &
+      sleeper=$!
+      wait "$sleeper" || exit 0
+      sleeper=''
+      kill -0 "$stage_pid" 2>/dev/null || break
+      printf '[%s] Coverity %s running: %s (elapsed %ss; log %s bytes)\n' \
+        "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$((SECONDS-started))" "$(wc -c < "$work/$stage.log" | tr -d ' ')"
+    done
+  ) &
+  monitor_pid=$!
+  wait "$stage_pid" || code=$?
+  kill "$monitor_pid" 2>/dev/null || true
+  wait "$monitor_pid" 2>/dev/null || true
   if [[ "$code" != 0 ]]; then
-    printf 'Coverity %s failed (exit %s). Private log on source PVC: %s/%s.log\n' "$stage" "$code" "$work" "$stage" >&2
-    # Do not echo tool logs: these may contain source, feed URLs or credentials.
+    printf '[%s] Coverity %s failed: %s (exit %s; elapsed %ss). Private log: %s/%s.log\n' \
+      "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$code" "$((SECONDS-started))" "$work" "$stage" >&2
     return "$code"
   fi
-  printf 'Coverity %s passed: %s\n' "$stage" "$SERVICE"
+  printf '[%s] Coverity %s passed: %s (elapsed %ss)\n' "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$((SECONDS-started))"
 }
 if [[ "$SCOPE" = backend ]]; then
   [[ -f "$PROJECT" && "$PROJECT" != /* && "$PROJECT" != *..* ]] || { echo 'Invalid backend project.' >&2; exit 1; }
