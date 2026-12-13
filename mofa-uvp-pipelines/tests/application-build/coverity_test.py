@@ -29,6 +29,7 @@ printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
 if [[ "${0##*/}" = git ]]; then
  if [[ "$*" = *rev-parse* ]]; then echo "$ACTUAL_SHA"; else printf 'username=test\\npassword=private-token\\n'; fi
 fi
+if [[ "${EMIT_PROGRESS:-false}" = true && "${0##*/}" != git ]]; then echo "${0##*/} tool-progress"; echo "${0##*/} tool-stderr" >&2; fi
 if [[ "${0##*/}" = "${SLOW_TOOL:-}" ]]; then
  echo "private-tool-detail"; sleep 3
 fi
@@ -54,6 +55,21 @@ fi
         self.assertIn('bytes)', r.stdout)
         self.assertNotIn('private-tool-detail', r.stdout + r.stderr)
         self.assertIn('private-tool-detail', (self.root / 'coverity-admin-portal/capture.log').read_text())
+
+    def test_live_tool_stdout_and_stderr_are_saved_and_streamed(self):
+        r = self.run_scan(COVERITY_STREAM_LOGS='true', EMIT_PROGRESS='true')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for tool, stage in [('coverity', 'capture'), ('cov-analyze', 'analysis')]:
+            for message in [tool + ' tool-progress', tool + ' tool-stderr']:
+                self.assertIn(message, r.stdout)
+                self.assertIn(message, (self.root / ('coverity-admin-portal/' + stage + '.log')).read_text())
+
+    def test_live_tool_failure_is_not_hidden_by_tee(self):
+        r = self.run_scan(COVERITY_STREAM_LOGS='true', EMIT_PROGRESS='true', FAIL_TOOL='cov-analyze')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('cov-analyze tool-stderr', r.stdout)
+        self.assertIn('Coverity analysis failed', r.stderr)
+        self.assertNotIn('Coverity analysis passed', r.stdout)
 
     def test_frontend_local_no_upload(self):
         r = self.run_scan()

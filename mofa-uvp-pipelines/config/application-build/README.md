@@ -200,7 +200,11 @@ which includes both services and 3scale. No separate validation mode is introduc
 In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal`.
 Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
 elapsed time and private log size. This shows activity, not a completion percentage.
-Tool output remains private to avoid exposing source/feed/credential data.
+For the current debugging trial, `coverity.streamLogs: true` streams complete tool
+stdout/stderr through tee while retaining stage logs. This includes tool progress,
+warnings and errors and can include source paths/feed details. Shell tracing stays
+off and passwords are never passed on command lines. Set streamLogs=false later
+to return to private tool logs with only stage timing/heartbeats in the console.
 Private diagnostic logs and idir are retained at the source workspace root under
 `coverity-<service>/` (outside the image build checkout). They can contain source or
 feed details; do not paste full logs publicly. A Task retry recreates its own idir.

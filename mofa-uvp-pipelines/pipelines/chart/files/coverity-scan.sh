@@ -19,10 +19,15 @@ run_stage() {
   local stage=$1 code=0 started=$SECONDS stage_pid monitor_pid
   shift
   printf '[%s] Coverity %s started: %s (private log: %s/%s.log)\n' "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$work" "$stage"
-  "$@" > "$work/$stage.log" 2>&1 &
+  if [[ "${COVERITY_STREAM_LOGS:-false}" = true ]]; then
+    # pipefail preserves scanner failures while tee saves and streams tool output.
+    (set -o pipefail; "$@" 2>&1 | tee "$work/$stage.log") &
+  else
+    "$@" > "$work/$stage.log" 2>&1 &
+  fi
   stage_pid=$!
   (
-    # Keep console output bounded and free of source/feed/authentication data.
+    # Emit a heartbeat even when the tool itself is quiet.
     trap - EXIT
     sleeper=''
     trap '[[ -z "$sleeper" ]] || kill "$sleeper" 2>/dev/null || true' EXIT
