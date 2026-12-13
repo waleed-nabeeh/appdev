@@ -66,10 +66,12 @@ if [[ "$SCOPE" = backend ]]; then
   export NuGetPackageSourceCredentials_MofaNuget="Username=$user;Password=$password;ValidAuthenticationTypes=Basic"
   unset user password
   rm -f "$work/credential"
-  run_stage restore dotnet restore "$PROJECT" --disable-parallel -p:NuGetAudit=false
+  run_stage restore dotnet restore "$PROJECT" --disable-parallel -p:NuGetAudit=false \
+    --verbosity "${COVERITY_DOTNET_VERBOSITY:-normal}" --tl:off
   run_stage configure cov-configure --config "$work/compiler.xml" --cs
   run_stage capture cov-build --config "$work/compiler.xml" --dir "$work/idir" \
-    dotnet build "$PROJECT" --no-restore --no-incremental --configuration Release -p:UseSharedCompilation=false
+    dotnet build "$PROJECT" --no-restore --no-incremental --configuration Release -p:UseSharedCompilation=false \
+      --verbosity "${COVERITY_DOTNET_VERBOSITY:-normal}" --tl:off
   unset NuGetPackageSourceCredentials_MofaNuget
 else
   test -d apps/admin-portal

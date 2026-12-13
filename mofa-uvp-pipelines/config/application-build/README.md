@@ -201,7 +201,11 @@ In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal
 Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
 elapsed time and private log size. This shows activity, not a completion percentage.
 For the current debugging trial, `coverity.streamLogs: true` streams complete tool
-stdout/stderr through tee while retaining stage logs. This includes tool progress,
+stdout/stderr through tee while retaining stage logs. Current
+`coverity.dotnetVerbosity: detailed` also enables .NET restore/build target and
+NuGet activity output; `--tl:off` uses plain console output. A heartbeat with an
+unchanged log size means the tool has produced no further output, not that capture
+or analysis has started. The restore stage must finish first. This includes tool progress,
 warnings and errors and can include source paths/feed details. Shell tracing stays
 off and passwords are never passed on command lines. Set streamLogs=false later
 to return to private tool logs with only stage timing/heartbeats in the console.

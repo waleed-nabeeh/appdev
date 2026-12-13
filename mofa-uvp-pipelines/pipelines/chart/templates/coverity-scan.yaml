@@ -46,6 +46,7 @@ spec:
         - {name: SOURCE_URL, value: $(params.source-url)}
         - {name: RUN_NAME, value: $(params.run-name)}
         - {name: STREAM, value: $(params.stream)}
+        - {name: COVERITY_DOTNET_VERBOSITY, value: {{ .Values.coverity.dotnetVerbosity | quote }}}
         - {name: COVERITY_STREAM_LOGS, value: {{ .Values.coverity.streamLogs | quote }}}
         - {name: UPLOAD, value: {{ .Values.coverity.upload.enabled | quote }}}
         - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}

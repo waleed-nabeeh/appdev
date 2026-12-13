@@ -80,10 +80,11 @@ fi
         self.assertNotIn('cov-commit-defects', calls)
 
     def test_backend_captures_real_build(self):
-        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj')
+        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj', COVERITY_DOTNET_VERBOSITY='detailed')
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls.read_text()
         self.assertIn('dotnet restore acl.csproj', calls)
+        self.assertEqual(calls.count('--verbosity detailed --tl:off'), 2)
         self.assertIn('dotnet build acl.csproj --no-restore --no-incremental', calls)
         self.assertNotIn('private-token', r.stdout + r.stderr + calls)
         self.assertFalse((self.root / 'coverity-acl-service/credential').exists())
