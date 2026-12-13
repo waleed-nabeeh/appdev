@@ -78,11 +78,13 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   config['catalog'].each do |service|
     name = service['name']
     stages = %w[clone build scan gate sign]
-    stages.insert(1, 'coverity') if %w[acl-service admin-portal].include?(name)
+    stages.insert(1, 'coverity')
     lane = [versioned ? 'reserve-versions' : 'resolve-source'] + stages.map { |stage| "#{stage}-#{name}" }
     lane.each_cons(2) { |a, b| check(fanout['tasks'].find { |t| t['name'] == b }['runAfter'] == [a], 'Broken working lane') }
     unit = fanout['tasks'].find { |t| t['name'] == 'test-' + name }
     check(unit.nil?, 'Disabled tests must be absent from the graph')
+    sast = fanout['tasks'].find { |t| t['name'] == 'coverity-' + name }
+    check(sast['params'].find { |p| p['name'] == 'capture-paths' }['value'] == service['paths'].join(','), 'Coverity must use each catalog service paths')
     build = fanout['tasks'].find { |t| t['name'] == 'build-' + name }
     args = build['params'].find { |p| p['name'] == 'build-args' }['value']
     check(args == [front ? 'BUILD_ENVIRONMENT=$(params.env)' : 'CERT_KEYWORD=$(params.env)'], 'env must control build arguments')
@@ -248,3 +250,25 @@ end
   check(!result.success?, 'Invalid frontend dispatcher settings must fail rendering')
 end
 puts 'Passed single-values selected-only fanout templates, working stages, GitOps, CSV launcher, PR routing, RBAC and shell checks'
+
+# Each selected service uploads to its own configured stream; unconfigured lanes
+# are allowed in the installed catalog and fail at runtime only if selected.
+stream_output, stream_error, stream_status = Open3.capture3(*command,
+  '--set', 'coverity.upload.enabled=true',
+  '--set-string', 'coverity.streams.backend.acl-service=ACL-STREAM',
+  '--set-string', 'coverity.streams.backend.core-service=CORE-STREAM',
+  '--set-string', 'coverity.streams.frontend.admin-portal=ADMIN-STREAM',
+  '--set-string', 'coverity.streams.frontend.applicant-portal=APPLICANT-STREAM')
+check(stream_status.success?, stream_error)
+stream_docs = YAML.load_stream(stream_output).compact
+{'backend' => {'acl-service' => 'ACL-STREAM', 'core-service' => 'CORE-STREAM'},
+ 'frontend' => {'admin-portal' => 'ADMIN-STREAM', 'applicant-portal' => 'APPLICANT-STREAM'}}.each do |scope, mappings|
+  spec = stream_docs.find { |d| d['kind'] == 'Pipeline' && d.dig('metadata', 'name') == "application-#{scope}-build-fanout" }['spec']
+  mappings.each do |name, stream|
+    task = spec['tasks'].find { |t| t['name'] == 'coverity-' + name }
+    check(task['params'].find { |p| p['name'] == 'stream' }['value'] == stream, 'Service stream routing mismatch')
+  end
+end
+_, _, old_stream_status = Open3.capture3(*command, '--set', 'coverity.streams.backend=old-scope-stream')
+check(!old_stream_status.success?, 'Scope-wide stream configuration must be rejected')
+puts 'Passed catalog-based Coverity paths and independent service stream mappings'

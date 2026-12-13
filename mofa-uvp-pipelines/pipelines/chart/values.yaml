@@ -271,7 +271,7 @@ releaseCandidate:
 releaseLifecycle:
   enabled: false
 
-# Initial Coverity SAST scope only; enable after loading/pushing the licensed image.
+# Coverity SAST for selected catalog services; enable after pushing the licensed image.
 coverity:
   streamLogs: false
   enabled: false
@@ -286,5 +286,5 @@ coverity:
     enabled: false
     url: ""
   streams:
-    backend: ""
-    frontend: ""
+    backend: {}
+    frontend: {}

@@ -237,7 +237,7 @@ spec:
           workspace: npm-auth
 {{- end }}
 {{- end }}
-{{- $coverity := and $root.Values.coverity.enabled (or (and (not $frontend) (eq $service.name "acl-service")) (and $frontend (eq $service.name "admin-portal"))) }}
+{{- $coverity := $root.Values.coverity.enabled }}
 {{- if $coverity }}
     - name: coverity-{{ $service.name }}
       runAfter: [{{ ternary "test" "clone" $testsEnabled }}-{{ $service.name }}]
@@ -246,9 +246,10 @@ spec:
         - {name: scope, value: {{ $scope | quote }}}
         - {name: service, value: {{ $service.name | quote }}}
         - {name: project, value: {{ $service.project | quote }}}
+        - {name: capture-paths, value: {{ join "," $service.paths | quote }}}
         - {name: source-commit, value: $(tasks.resolve-source.results.commit)}
         - {name: run-name, value: $(context.pipelineRun.name)}
-        - {name: stream, value: {{ index $root.Values.coverity.streams $scope | quote }}}
+        - {name: stream, value: {{ get (index $root.Values.coverity.streams $scope) $service.name | default "" | quote }}}
       workspaces:
         - {name: source, workspace: source-{{ $service.name }}}
 {{- end }}

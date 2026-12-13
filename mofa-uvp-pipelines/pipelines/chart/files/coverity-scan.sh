@@ -4,8 +4,15 @@ umask 077
 export HOME=/tmp/coverity-home DOTNET_CLI_HOME=/tmp/coverity-home
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 mkdir -p "$HOME"
-cd "$SOURCE/source"
-case "$SCOPE:$SERVICE" in backend:acl-service|frontend:admin-portal) ;; *) echo 'Service is outside the Coverity trial.' >&2; exit 1 ;; esac
+cd -P "$SOURCE/source"
+case "$SCOPE" in backend|frontend) ;; *) echo 'Invalid Coverity scope.' >&2; exit 1 ;; esac
+[[ "$SERVICE" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo 'Invalid service name.' >&2; exit 1; }
+[[ -n "${CAPTURE_PATHS:-}" && "$CAPTURE_PATHS" != ,* && "$CAPTURE_PATHS" != *, && "$CAPTURE_PATHS" != *,,* ]] || { echo 'Missing or invalid catalog capture paths.' >&2; exit 1; }
+IFS=, read -r -a scan_paths <<< "$CAPTURE_PATHS"
+
+if [[ "$UPLOAD" = true ]]; then
+  [[ "$SERVER_URL" = https://* && -n "$STREAM" ]] || { echo "HTTPS URL and a Coverity stream mapping for $SCOPE/$SERVICE are required for upload." >&2; exit 1; }
+fi
 [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source commit.' >&2; exit 1; }
 actual=$(git -c safe.directory="$PWD" rev-parse HEAD)
 [[ "$actual" = "$SOURCE_COMMIT" ]] || { echo 'Coverity source differs from the pinned build commit.' >&2; exit 1; }
@@ -54,15 +61,26 @@ run_stage() {
 }
 if [[ "$SCOPE" = backend ]]; then
   [[ -f "$PROJECT" && "$PROJECT" != /* && "$PROJECT" != *..* ]] || { echo 'Invalid backend project.' >&2; exit 1; }
-  test -d services/acl
-  echo 'Coverity ACL buildless C# capture: no dotnet restore or compilation; scope services/acl + shared.'
-  run_stage capture coverity capture --config "$work/coverity.json" --project-dir "$PWD" --dir "$work/idir" \
-    --disable-build-command-inference --language csharp --file-include-regex '(services/acl/|shared/)'
+  language=csharp
+  [[ ! -d shared ]] || scan_paths+=(shared/)
 else
-  test -d apps/admin-portal
-  run_stage capture coverity capture --config "$work/coverity.json" --project-dir "$PWD" --dir "$work/idir" \
-    --disable-build-command-inference --language javascript --file-include-regex '(apps/admin-portal/|libs/)'
+  language=javascript
+  [[ ! -d libs ]] || scan_paths+=(libs/)
 fi
+for path in "${scan_paths[@]}"; do
+  [[ "$path" =~ ^[A-Za-z0-9_-][A-Za-z0-9_./-]*/$ && "$path" != *..* && -d "$path" ]] || { echo 'Invalid or missing catalog capture directory.' >&2; exit 1; }
+  resolved=$(cd -P -- "$path" && pwd)
+  [[ "$resolved" = "$PWD/"* ]] || { echo 'Capture directory escapes the checkout.' >&2; exit 1; }
+done
+include=''
+for path in "${scan_paths[@]}"; do
+  # Catalog paths permit no regex metacharacters except dots; quote those literally.
+  escaped=${path//./\\.}
+  include+="${include:+|}$escaped"
+done
+printf 'Coverity buildless %s capture: %s; selected paths=%s; no restore or application build.\n' "$language" "$SERVICE" "${scan_paths[*]}"
+run_stage capture coverity capture --config "$work/coverity.json" --project-dir "$PWD" --dir "$work/idir" \
+  --disable-build-command-inference --language "$language" --file-include-regex "(^|/)($include)"
 captured=$(sed -nE 's/^[[:space:]]*FILES CAPTURED:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$work/capture.log" | tail -1)
 [[ "$captured" =~ ^[0-9]+$ && "$captured" -gt 0 ]] || { echo 'Capture did not report a positive file count; refusing an empty or unverified scan.' >&2; exit 1; }
 printf 'Coverity capture verified: %s files (%s).\n' "$captured" "$SERVICE"

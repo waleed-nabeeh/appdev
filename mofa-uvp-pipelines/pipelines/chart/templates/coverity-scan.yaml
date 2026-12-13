@@ -1,13 +1,16 @@
 {{- if .Values.coverity.enabled }}
 {{- if not .Values.applicationBuild.singleRun }}
-{{- fail "Coverity trial requires applicationBuild.singleRun" }}
+{{- fail "Coverity scanning requires applicationBuild.singleRun" }}
+{{- end }}
+{{- range $scope := list "backend" "frontend" }}
+{{- if not (kindIs "map" (index $.Values.coverity.streams $scope)) }}
+{{- fail (printf "coverity.streams.%s must map service names to existing Coverity stream names" $scope) }}
+{{- end }}
 {{- end }}
 {{- if .Values.coverity.upload.enabled }}
 {{- if not (hasPrefix "https://" .Values.coverity.upload.url) }}
 {{- fail "Coverity upload requires an HTTPS URL" }}
 {{- end }}
-{{- $_ := required "coverity.streams.backend is required for upload" .Values.coverity.streams.backend }}
-{{- $_ := required "coverity.streams.frontend is required for upload" .Values.coverity.streams.frontend }}
 {{- end }}
 apiVersion: tekton.dev/v1
 kind: Task
@@ -19,6 +22,7 @@ spec:
     - {name: scope, type: string}
     - {name: service, type: string}
     - {name: project, type: string}
+    - {name: capture-paths, type: string}
     - {name: source-commit, type: string}
     - {name: run-name, type: string}
     - {name: stream, type: string, default: ""}
@@ -39,6 +43,7 @@ spec:
         - {name: SCOPE, value: $(params.scope)}
         - {name: SERVICE, value: $(params.service)}
         - {name: PROJECT, value: $(params.project)}
+        - {name: CAPTURE_PATHS, value: $(params.capture-paths)}
         - {name: SOURCE_COMMIT, value: $(params.source-commit)}
         - {name: RUN_NAME, value: $(params.run-name)}
         - {name: STREAM, value: $(params.stream)}

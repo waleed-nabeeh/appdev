@@ -278,7 +278,7 @@ releaseCandidate:
 releaseLifecycle:
   enabled: true
 
-# Trial: ACL + admin-portal source analysis. Server upload needs admin credentials/streams.
+# Coverity source analysis for every selected catalog service. Upload needs per-service streams.
 coverity:
   streamLogs: true
   enabled: true
@@ -288,5 +288,5 @@ coverity:
     enabled: false
     url: https://sit-bal-sasa-rp.mofa.gov.sa:8443
   streams:
-    backend: ""
-    frontend: ""
+    backend: {}
+    frontend: {}

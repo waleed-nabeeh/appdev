@@ -1,5 +1,6 @@
 """Exercise orchestration/failure handling; real compiler tests are separate."""
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,6 +19,8 @@ class CoverityScan(unittest.TestCase):
         (self.source / 'apps/admin-portal').mkdir(parents=True)
         (self.source / 'acl.csproj').touch()
         (self.source / 'services/acl').mkdir(parents=True)
+        (self.source / 'shared').mkdir()
+        (self.source / 'libs').mkdir()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.auth = self.root / 'auth'
@@ -40,7 +43,7 @@ if [[ "${0##*/}" = coverity && "${OMIT_COUNT:-false}" != true ]]; then echo "   
             p.chmod(0o700)
         self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
                         SOURCE=str(self.root), GIT_CREDENTIALS=str(self.root), SCOPE='frontend',
-                        SERVICE='admin-portal', PROJECT='admin-portal', SOURCE_COMMIT=SHA,
+                        SERVICE='admin-portal', PROJECT='admin-portal', CAPTURE_PATHS='apps/admin-portal/', SOURCE_COMMIT=SHA,
                         ACTUAL_SHA=SHA, SOURCE_URL='https://git.example/repo', RUN_NAME='test-run',
                         STREAM='existing-stream', UPLOAD='false', SERVER_URL='https://coverity.example:8443',
                         COVERITY_AUTH_DIR=str(self.auth), CALLS=str(self.calls))
@@ -82,7 +85,7 @@ if [[ "${0##*/}" = coverity && "${OMIT_COUNT:-false}" != true ]]; then echo "   
         self.assertNotIn('cov-commit-defects', calls)
 
     def test_backend_buildless_skips_restore_build_and_feed_credentials(self):
-        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj')
+        r = self.run_scan(SCOPE='backend', SERVICE='acl-service', PROJECT='acl.csproj', CAPTURE_PATHS='services/acl/')
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls.read_text()
         self.assertIn('--disable-build-command-inference --language csharp', calls)
@@ -103,8 +106,47 @@ if [[ "${0##*/}" = coverity && "${OMIT_COUNT:-false}" != true ]]; then echo "   
         self.assertNotEqual(self.run_scan(ACTUAL_SHA='b' * 40).returncode, 0)
         self.assertNotIn('capture', self.calls.read_text())
 
-    def test_unselected_service_refused(self):
-        self.assertNotEqual(self.run_scan(SERVICE='applicant-portal').returncode, 0)
+    def test_invalid_scope_and_service_refused(self):
+        self.assertNotEqual(self.run_scan(SCOPE='invalid').returncode, 0)
+        self.assertNotEqual(self.run_scan(SERVICE='../unsafe').returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_all_catalog_services_buildless_capture_own_paths(self):
+        chart = SCRIPT.parent
+        for scope in ('backend', 'frontend'):
+            for service in json.loads((chart / (scope + '-services.json')).read_text()):
+                with self.subTest(scope=scope, service=service['name']):
+                    for path in service['paths']:
+                        (self.source / path).mkdir(parents=True, exist_ok=True)
+                    if scope == 'backend':
+                        project = self.source / service['project']
+                        project.parent.mkdir(parents=True, exist_ok=True)
+                        project.touch()
+                    self.calls.unlink(missing_ok=True)
+                    r = self.run_scan(SCOPE=scope, SERVICE=service['name'], PROJECT=service['project'],
+                                      CAPTURE_PATHS=','.join(service['paths']))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    calls = self.calls.read_text()
+                    for path in service['paths']:
+                        self.assertIn(path.replace('.', r'\.'), calls)
+                    self.assertIn('--language ' + ('csharp' if scope == 'backend' else 'javascript'), calls)
+                    self.assertIn('shared/' if scope == 'backend' else 'libs/', calls)
+                    self.assertNotIn('dotnet', calls)
+                    self.assertIn('Coverity capture verified: 2 files', r.stdout)
+
+    def test_invalid_paths_and_symlinks_refused(self):
+        (self.source / 'escape').symlink_to(self.root, target_is_directory=True)
+        for path in ('', '../', '/tmp/', 'apps/missing/', 'apps/admin-portal/,,libs/', 'escape/'):
+            with self.subTest(path=path):
+                self.calls.unlink(missing_ok=True)
+                r = self.run_scan(CAPTURE_PATHS=path)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn('coverity capture', self.calls.read_text() if self.calls.exists() else '')
+
+    def test_missing_service_stream_blocks_before_capture(self):
+        r = self.run_scan(UPLOAD='true', STREAM='')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('frontend/admin-portal', r.stderr)
         self.assertFalse(self.calls.exists())
 
     def test_capture_and_analysis_fail_closed(self):

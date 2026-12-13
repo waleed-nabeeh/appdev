@@ -178,10 +178,11 @@ prerequisites. Local checks cannot establish live Azure hooks, registry policies
 Argo health, runtime Secrets or application flows; verify these in the target
 environment after installation.
 
-## Coverity SAST trial — ACL and admin-portal
+## Coverity SAST — selected backend and frontend services
 
-The shared `values.yaml` enables `coverity.enabled` for exactly `acl-service` and
-`admin-portal`. Other lanes and 3scale retain their existing stages. The flow is
+The shared `values.yaml` enables `coverity.enabled` for every selected service in
+the existing catalogs: 17 backend services and 3 frontend portals. It adds no scans
+for unselected services; 3scale is unchanged. The flow is
 clone pinned source -> optional existing unit tests -> Coverity capture/analysis
 -> existing image build -> RHACS scan/gate -> sign -> GitOps/versioning. The
 selected-only dispatcher retains Coverity only when its matching service is selected.
@@ -191,13 +192,14 @@ Black Duck SCA. Successful analysis alone does not enforce a defect-count policy
 
 First load/push `coverity-pipeline-tools:2026.3.0-2` using the delivered loader,
 then pull develop and apply the usual Helm upgrade with this same values file.
-Start `application-backend-build` with `services: acl-service`, then
-`application-frontend-build` with `services: admin-portal`. Keep their current
+Start `application-backend-build` with a catalog selection such as
+`services: acl-service,core-service`, or `application-frontend-build` with
+`services: admin-portal,applicant-portal`. Keep their current
 preprod sources. These are normal artifact/GitOps-writing pipelines; for a combined
 release test use the existing `application-release-prepare`, base-version `1.0.0`,
 which includes both services and 3scale. No separate validation mode is introduced.
 
-In each actual fanout run, check `coverity-acl-service` / `coverity-admin-portal`.
+In each actual fanout run, check `coverity-<selected-service>`.
 Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
 elapsed time and private log size. This shows activity, not a completion percentage.
 For the current debugging trial, `coverity.streamLogs: true` streams complete tool
@@ -210,18 +212,19 @@ Private diagnostic logs and idir are retained at the source workspace root under
 own idir. The scanner image needs ephemeral storage for ~10.1 GB unpacked, plus
 source PVC capacity for analysis intermediates.
 
-ACL now uses C# **buildless** capture on Hub, limited to `services/acl/` and shared
-`shared/` source. There is no `dotnet restore`, application compilation or Git/NuGet
+Backend services use C# **buildless** capture on Hub, limited to each selected
+service's `paths` from `files/backend-services.json`, plus `shared/` when present.
+This includes ordinary services, the gateway and auth server without special cases. There is no `dotnet restore`, application compilation or Git/NuGet
 credential binding in the scan Task. Automatic build-command inference is disabled.
 The ordinary application image build remains on its existing DMZ path. Coverity can
 still attempt its own dependency discovery; unreachable feeds may cause warnings
 and reduced type resolution. The offline test demonstrated best-effort capture and
 analysis despite an unavailable package reference. This is not a guarantee of equal
 coverage to instrumenting the real build. Review capture warnings and analyzed-file
-counts on the full ACL project before treating it as a release quality gate.
+counts on each full project before treating it as a release quality gate.
 
-Frontend stays buildless, capturing `apps/admin-portal` plus shared `libs`, without
-npm install. This does not replace the Angular build. BOTH scan paths require a
+Frontend stays buildless, capturing the selected portal's catalog `paths` plus
+shared `libs/` when present, without npm install. This does not replace the Angular build. BOTH scan paths require a
 positive `FILES CAPTURED` count from the pinned 2026.3 CLI summary before analysis;
 zero or missing capture counts fail rather than report a successful empty scan.
 
@@ -253,8 +256,10 @@ if the server certificate is already trusted. TLS verification stays enabled;
 new certificates are not blindly trusted. Passwords use COVERITY_PASSPHRASE_FILE,
 not process arguments. Auth keys take precedence if both methods are present.
 
-Have the admin provide TWO existing Coverity stream names and scan-upload
-permissions for the chosen identity. Set the actual names in this same values file:
+Have the admin provide an existing Coverity stream for EACH service that will
+upload, with scan-upload permissions for the chosen identity. The two sample
+services need only their two mappings initially; other services can be added later.
+Set names in this same values file (examples, not actual stream names):
 
 ```yaml
 coverity:
@@ -262,12 +267,19 @@ coverity:
     enabled: true
     url: https://sit-bal-sasa-rp.mofa.gov.sa:8443
   streams:
-    backend: "<existing ACL stream name>"
-    frontend: "<existing admin-portal stream name>"
+    backend:
+      acl-service: "<existing ACL stream name>"
+      core-service: "<existing core stream name>"
+    frontend:
+      admin-portal: "<existing admin stream name>"
+      applicant-portal: "<existing applicant stream name>"
 ```
 
 Merge these keys into the existing block; retain image/enabled/authSecretName.
-Apply the usual Helm upgrade again and rerun the two selected service pipelines.
+Apply the usual Helm upgrade again and rerun the selected service pipelines.
+Missing stream mappings fail the selected scan before capture when upload is on.
+Separate service streams prevent one service snapshot from replacing another
+service's results in the same stream. There is no implicit scope-wide stream fallback.
 No automatic creation of server projects/streams. The installed 2026.3 command
 help supports HTTPS upload via --url; the legacy commit protocol/port 9090 is
 marked deprecated. Server-side HTTPS upload availability still needs a live test.
@@ -275,6 +287,9 @@ Confirm the resulting snapshots in those streams show the pinned source SHA.
 Upload failures fail the scan task. Defect severity thresholds and the enterprise
 quality gate must be agreed/configured separately; no threshold is invented here.
 
+Customer evidence: ACL and admin-portal capture/analysis both passed customer-side;
+ACL includes incomplete/failed captures that still need review. Other catalog
+services have script/selection regression coverage, not confirmed customer scans.
 Local evidence: licensed buildless C# capture and analysis with network disabled
 captured/analyzed two C# files despite an unavailable NuGet package reference. The
 frontend synthetic test captured/analyzed two TypeScript files. Installed 2026.3
@@ -305,4 +320,4 @@ Skip the separate `oc apply` of coverity-auth.yaml for this approach. If a Secre
 with that name already exists outside Helm, preserve it and use the existing-Secret
 approach instead of forcing adoption. Later switch ownership deliberately before
 turning credentials.create off: Helm can remove the Secret it owns. Server upload
-still requires the actual stream names and upload.enabled=true.
+still requires per-service stream names and upload.enabled=true.
