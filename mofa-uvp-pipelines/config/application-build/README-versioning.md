@@ -36,9 +36,12 @@ stored in version records or chart values.
 The environment determines the suffix: dev uses alpha, test beta and preprod rc.
 The configured build argument env=dev is separate from this version lineage.
 
-For a service without a counter, the baseline reads its existing pre-* image from
+For every new reservation, the enabled baseline reads the selected service's current pre-* image from
 argocd/pre-production, using pre-production/apps/backend.yaml or frontend.yaml.
-A deployed RC tag establishes a minimum: 1.4.0-rc.9 reserves at least 1.4.0-rc.10.
+The desired GitOps RC tag establishes a minimum: 1.4.0-rc.9 reserves at least 1.4.0-rc.10.
+An existing higher counter remains the floor; a lagging counter is raised before
+reserving. For example, counter 1.0.0-rc.1 with GitOps 1.0.0-rc.3 reserves at least
+1.0.0-rc.4. Retrying the same run retains its original immutable reservation.
 Other valid image tags use the configured semantic seed. A missing Application,
 invalid image configuration or mismatched repository fails without creating an
 application definition. Confirm registry tags do not conflict with the next version.

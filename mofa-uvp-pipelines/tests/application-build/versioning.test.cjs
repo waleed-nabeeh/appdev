@@ -48,6 +48,28 @@ module.exports = (async () => {
   assert(!seeded.files['versioning/environments/preprod/acl-service.yaml'], 'Baseline must not invent a successful build');
   const nextSeeded = await execute(seeded, baselineConfig, {...input,runId:'next',runName:'next'}, 'reserve');
   assert.equal(nextSeeded.versions['acl-service'].version, '1.4.0-rc.11', 'Reservations must remain monotonic before first success');
+  const lagging = new Store();
+  let gitopsFloor = '1.0.0-rc.3';
+  lagging.baseline = async () => gitopsFloor;
+  lagging.files['versioning/state.yaml'] = {schemaVersion:1, counters:{preprod:{'frontend/admin-portal':'1.0.0-rc.1'}}, services:{}, products:{}};
+  const feBaselineConfig = {...baselineConfig,scope:'frontend',catalog:[{name:'admin-portal'}]};
+  const feBaselineInput = {...input,selected:['admin-portal'],runId:'floor-first',runName:'floor-first'};
+  const raised = await execute(lagging,feBaselineConfig,feBaselineInput,'reserve');
+  assert.equal(raised.versions['admin-portal'].version,'1.0.0-rc.4','Existing low counter must not hide a newer GitOps version');
+  gitopsFloor = '1.0.0-rc.7';
+  assert.deepEqual(await execute(lagging,feBaselineConfig,feBaselineInput,'reserve'),raised,'An old reservation must stay immutable even after GitOps moves');
+  assert.equal((await execute(lagging,feBaselineConfig,{...feBaselineInput,runId:'floor-next',runName:'floor-next'},'reserve')).versions['admin-portal'].version,
+    '1.0.0-rc.8','Every new run must refresh an independently advanced GitOps floor');
+  gitopsFloor = '1.0.0-rc.3';
+  assert.equal((await execute(lagging,feBaselineConfig,{...feBaselineInput,runId:'floor-ahead',runName:'floor-ahead'},'reserve')).versions['admin-portal'].version,
+    '1.0.0-rc.9','A lower GitOps tag must not lower an already higher counter');
+  const successfulFloor = new Store();
+  const firstSuccess = await execute(successfulFloor,config,input,'reserve');
+  await execute(successfulFloor,config,completion(firstSuccess),'complete');
+  successfulFloor.baseline = async () => '1.2.0-rc.5';
+  successfulFloor.messages = [{message:'feat: new feature'}];
+  assert.equal((await execute(successfulFloor,baselineConfig,{...input,runId:'floor-success',runName:'floor-success',sourceCommit:'f'.repeat(40)},'reserve')).versions['acl-service'].version,
+    '1.2.0-rc.6','A recorded success and conventional bump must also respect the current GitOps floor');
   const legacyBaseline = new Store(); legacyBaseline.baseline=async()=> 'abcdef12';
   assert.equal((await execute(legacyBaseline,baselineConfig,input,'reserve')).versions['acl-service'].version,'1.0.0-rc.1');
   const store = new Store(); store.conflicts = 2;
@@ -177,5 +199,6 @@ module.exports = (async () => {
     ['argocd-applications'].applications['pre-acl-service'].overrideValues.image.tag, '1.1.0-rc.0');
   document['argocd-applications'].applications['pre-acl-service'].overrideValues.image.tag = '2.0.0-rc.1';
   assert.throws(() => updateCore(document, release, updateConfig, changed.sourceCommit, '', {'acl-service': '1.1.0-rc.0'}), /stale/);
+  assert.throws(() => updateCore(document, release, updateConfig, changed.sourceCommit, '', {'acl-service': '1.1.0-rc.0'}), /reserved=1\.1\.0-rc\.0, current=2\.0\.0-rc\.1/);
   console.log('PASS: version initialization, bump rules, reservations, conflicts, retries, stale writes, partial failures, FE/BE history, REST payloads and selected-only graphs');
 })();

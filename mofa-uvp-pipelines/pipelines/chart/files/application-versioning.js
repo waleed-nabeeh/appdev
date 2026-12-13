@@ -119,11 +119,14 @@ async function execute(store, config, input, action) {
             state.counters[envKey][serviceKey] ||= existing.version;
           }
         }
-        if (!state.counters[envKey][serviceKey] && v.baseline?.enabled) {
+        // GitOps can advance independently of this state (or an earlier failed
+        // reservation). Refresh its floor for every new run, never on a retry.
+        if (v.baseline?.enabled) {
           const baseline = await store.baseline(name);
           if (baseline && /^\d+\.\d+\.\d+-rc\.\d+$/.test(baseline)) {
             parse(baseline);
-            state.counters[envKey][serviceKey] = baseline;
+            const counter = state.counters[envKey][serviceKey];
+            if (!counter || compare(baseline, counter) > 0) state.counters[envKey][serviceKey] = baseline;
           }
         }
         const previous = state.counters[envKey][serviceKey];

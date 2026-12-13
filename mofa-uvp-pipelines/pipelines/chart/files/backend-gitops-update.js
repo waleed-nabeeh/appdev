@@ -38,7 +38,8 @@ function updateCore(document, record, config, expectedCommit, imageTag = '', ver
         const before = [old[1], old[2], old[3], old[5]].map(Number);
         const after = [next[1], next[2], next[3], next[5]].map(Number);
         const index = before.findIndex((n, i) => n !== after[i]);
-        check(index < 0 || after[index] > before[index], 'Refusing stale GitOps version: ' + name);
+        check(index < 0 || after[index] > before[index],
+          'Refusing stale GitOps version: ' + name + ' (reserved=' + tag + ', current=' + target.tag + ')');
       }
     }
     target.tag = image.tag;

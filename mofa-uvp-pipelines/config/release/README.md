@@ -59,6 +59,22 @@ add only get for taskruns. This does not change the BE/FE pipelines or their ver
 See [Tekton context variables](https://tekton.dev/docs/pipelines/variables/) and
 [Kubernetes owner references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/).
 
+## Frontend update-gitops reports a stale version
+
+`Refusing stale GitOps version: admin-portal` means the run's reserved tag is lower
+than the desired tag already on the selected GitOps Application. The comparison now
+prints both reserved/current values. The December10 export had GitOps admin-portal
+1.0.0-rc.3 but versioning's frontend counter only 1.0.0-rc.1. The old reservation
+logic checked GitOps only when no counter existed; it now refreshes this minimum
+for every new reservation while preserving higher counters and successful history.
+
+Pull/apply the fix, then start a **new application-release-prepare** with the same
+product base-version. It reserves the frontend version above both its counter and
+the current GitOps RC tag; do not reuse the stale run's immutable version reservation.
+The read-only Resume entry cannot repair an actual failed frontend build/update.
+Concurrent newer builds can still legitimately overtake an older reservation; the
+existing downgrade guard remains enabled and no GitOps rollback is performed.
+
 For future manually maintained selections, set seedTestInputs=false and edit the input
 on ocp. The seed is [here](seed/release-inputs.yaml). All controls remain in the same
 application-build values; no extra console input or values file was added. Do not edit
