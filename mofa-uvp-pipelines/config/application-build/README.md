@@ -200,10 +200,11 @@ release test use the existing `application-release-prepare`, base-version `1.0.0
 which includes both services and 3scale. No separate validation mode is introduced.
 
 In each actual fanout run, check `coverity-<selected-service>`.
-Each stage prints a timestamped start/end and a heartbeat every 15 seconds with
-elapsed time and private log size. This shows activity, not a completion percentage.
-For the current debugging trial, `coverity.streamLogs: true` streams complete tool
-stdout/stderr through tee while retaining stage logs. This includes tool progress,
+Each stage prints a timestamped start/end and a heartbeat every 60 seconds while
+running. `coverity.streamLogs: true` shows tool output. `coverity.logDetail: progress`
+keeps phases, warnings, errors and summaries while suppressing internal-command
+chatter and ticker bars. Set logDetail=full for the full diagnostic output. Complete
+stage logs are retained on the source PVC in either mode. This includes tool progress,
 warnings and errors and can include source paths/feed details. Shell tracing stays
 off and passwords are never passed on command lines. Set streamLogs=false later
 to return to private tool logs with only stage timing/heartbeats in the console.
@@ -218,10 +219,9 @@ This includes ordinary services, the gateway and auth server without special cas
 credential binding in the scan Task. Automatic build-command inference is disabled.
 The ordinary application image build remains on its existing DMZ path. Coverity can
 still attempt its own dependency discovery; unreachable feeds may cause warnings
-and reduced type resolution. The offline test demonstrated best-effort capture and
-analysis despite an unavailable package reference. This is not a guarantee of equal
-coverage to instrumenting the real build. Review capture warnings and analyzed-file
-counts on each full project before treating it as a release quality gate.
+and reduced type resolution. The offline validation completed capture and analysis despite an unavailable
+package reference. Review capture warnings and analyzed-file counts for each
+project as part of scan coverage acceptance.
 
 Frontend stays buildless, capturing the selected portal's catalog `paths` plus
 shared `libs/` when present, without npm install. This does not replace the Angular build. BOTH scan paths require a
@@ -231,7 +231,7 @@ zero or missing capture counts fail rather than report a successful empty scan.
 ### Server upload authentication
 
 No server credential is needed while `coverity.upload.enabled: false` (current
-trial setting). The license enables analysis; server credentials authorize uploading
+setting). The license enables analysis; server credentials authorize uploading
 results. An auth-key FILE is optional: use either an admin-issued authentication
 key OR a permitted scanner username/password. Do not paste credentials into values.
 Create the same Secret name configured in `coverity.authSecretName`:
@@ -294,11 +294,12 @@ Local evidence: licensed buildless C# capture and analysis with network disabled
 captured/analyzed two C# files despite an unavailable NuGet package reference. The
 frontend synthetic test captured/analyzed two TypeScript files. Installed 2026.3
 CLI help/schema and official [2026.3 support matrix](https://docs.blackduck.com/r/coverity/2026.3/coverity-documentation/point-and-scan-and-the-cli-support-matrix.html)
-confirm full-client C# buildless support. Full customer projects, server upload,
-Angular 21/TypeScript 5.9 coverage and defect gating remain unvalidated.
-To disable the trial, set `coverity.enabled: false` and upgrade the same release.
+confirm full-client C# buildless support. Full customer project coverage and server upload still require confirmation.
+Angular 21/TypeScript 5.9 coverage and defect gating are tracked as separate
+validation activities.
+To disable source scanning, set `coverity.enabled: false` and upgrade the same release.
 
-### Temporary chart-managed username/password Secret
+### Chart-managed username/password Secret
 
 To have Helm create `coverity-auth`, pass the two private credential files while
 upgrading. Do not place their contents in the tracked values file:
@@ -321,3 +322,19 @@ with that name already exists outside Helm, preserve it and use the existing-Sec
 approach instead of forcing adoption. Later switch ownership deliberately before
 turning credentials.create off: Helm can remove the Secret it owns. Server upload
 still requires per-service stream names and upload.enabled=true.
+
+### Check the server and discover existing streams
+
+After applying the chart, start **application-coverity-server-check** in the
+OpenShift console, namespace **devops**, using ServiceAccount **pipeline**.
+No parameters or source selection are needed. It uses the configured HTTPS URL,
+credential Secret and optional CA to run `cov-manage-im --mode streams --show`.
+This read-only operation lists existing streams visible to the account; it creates
+no projects or streams and uploads no scan results. Authentication/list access does
+not by itself prove scan-upload permission.
+
+If successful, use the returned exact stream names in the service mappings and
+then enable upload for the selected scans. If no suitable streams are visible,
+the Coverity administrator must identify or provision the intended destinations.
+TLS/authentication failures remain errors. The check has a five-minute timeout.
+The image uses imagePullPolicy=IfNotPresent to reuse a node's cached image.

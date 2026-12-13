@@ -36,6 +36,7 @@ spec:
   steps:
     - name: scan
       image: {{ required "coverity.image is required when Coverity is enabled" .Values.coverity.image | quote }}
+      imagePullPolicy: IfNotPresent
       volumeMounts:
         - {name: coverity-auth, mountPath: /coverity-auth, readOnly: true}
       env:
@@ -47,6 +48,7 @@ spec:
         - {name: SOURCE_COMMIT, value: $(params.source-commit)}
         - {name: RUN_NAME, value: $(params.run-name)}
         - {name: STREAM, value: $(params.stream)}
+        - {name: COVERITY_LOG_DETAIL, value: {{ .Values.coverity.logDetail | quote }}}
         - {name: COVERITY_STREAM_LOGS, value: {{ .Values.coverity.streamLogs | quote }}}
         - {name: UPLOAD, value: {{ .Values.coverity.upload.enabled | quote }}}
         - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}
@@ -60,4 +62,37 @@ spec:
 {{- end }}
       script: |
 {{ .Files.Get "files/coverity-scan.sh" | indent 8 }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-coverity-server-check
+  namespace: {{ .Release.Namespace }}
+spec:
+  tasks:
+    - name: check-server
+      timeout: 5m
+      taskSpec:
+        volumes:
+          - name: coverity-auth
+            secret:
+              secretName: {{ .Values.coverity.authSecretName | quote }}
+        steps:
+          - name: list-streams
+            image: {{ .Values.coverity.image | quote }}
+            imagePullPolicy: IfNotPresent
+            volumeMounts:
+              - {name: coverity-auth, mountPath: /coverity-auth, readOnly: true}
+            env:
+              - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}
+{{- range $key := list "HTTP_PROXY" "HTTPS_PROXY" "NO_PROXY" }}
+              - name: {{ $key }}
+                valueFrom:
+                  secretKeyRef:
+                    name: {{ $.Values.proxy.secretName }}
+                    key: {{ $key }}
+                    optional: true
+{{- end }}
+            script: |
+{{ .Files.Get "files/coverity-server-check.sh" | indent 14 }}
 {{- end }}

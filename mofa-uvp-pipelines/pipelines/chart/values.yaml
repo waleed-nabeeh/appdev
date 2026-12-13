@@ -273,6 +273,7 @@ releaseLifecycle:
 
 # Coverity SAST for selected catalog services; enable after pushing the licensed image.
 coverity:
+  logDetail: progress
   streamLogs: false
   enabled: false
   image: ""

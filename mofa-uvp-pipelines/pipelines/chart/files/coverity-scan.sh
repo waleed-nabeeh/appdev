@@ -21,13 +21,25 @@ work="$SOURCE/coverity-$SERVICE"
 rm -rf "$work"
 mkdir -p "$work"
 printf '{}\n' > "$work/coverity.json"
+console_output() {
+  if [[ "${COVERITY_LOG_DETAIL:-progress}" = full ]]; then cat; return; fi
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      '[INFO] Executing action '*|'[INFO] Executing command:'*|'[INFO] Telemetry '*|'[INFO] Detected that stdout '*|'[INFO] If this is not correct,'*|'[INFO] To analyze your project,'*) continue ;;
+    esac
+    # Keep actual phases, warnings, errors and capture/analysis summaries.
+    [[ "$line" =~ ^[[:space:]*=|0-9-]+$ || -z "$line" ]] && continue
+    printf '%s\n' "$line"
+  done
+}
 run_stage() {
   local stage=$1 code=0 started=$SECONDS stage_pid monitor_pid
   shift
-  printf '[%s] Coverity %s started: %s (private log: %s/%s.log)\n' "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$work" "$stage"
+  printf '[%s] Coverity %s started: %s\n' "$(date -u +%FT%TZ)" "$stage" "$SERVICE"
   if [[ "${COVERITY_STREAM_LOGS:-false}" = true ]]; then
     # pipefail preserves scanner failures while tee saves and streams tool output.
-    (set -o pipefail; "$@" 2>&1 | tee "$work/$stage.log") &
+    (set -o pipefail; "$@" 2>&1 | tee "$work/$stage.log" | console_output) &
   else
     "$@" > "$work/$stage.log" 2>&1 &
   fi
@@ -39,13 +51,13 @@ run_stage() {
     trap '[[ -z "$sleeper" ]] || kill "$sleeper" 2>/dev/null || true' EXIT
     trap 'exit 0' TERM INT
     while kill -0 "$stage_pid" 2>/dev/null; do
-      sleep "${COVERITY_HEARTBEAT_SECONDS:-15}" &
+      sleep "${COVERITY_HEARTBEAT_SECONDS:-60}" &
       sleeper=$!
       wait "$sleeper" || exit 0
       sleeper=''
       kill -0 "$stage_pid" 2>/dev/null || break
-      printf '[%s] Coverity %s running: %s (elapsed %ss; log %s bytes)\n' \
-        "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$((SECONDS-started))" "$(wc -c < "$work/$stage.log" | tr -d ' ')"
+      printf '[%s] Coverity %s running: %s (elapsed %ss)\n' \
+        "$(date -u +%FT%TZ)" "$stage" "$SERVICE" "$((SECONDS-started))"
     done
   ) &
   monitor_pid=$!

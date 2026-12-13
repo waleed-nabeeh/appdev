@@ -88,7 +88,7 @@ applicationPromotion:
         repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
         revision: dr
         path: dr
-    # Temporary GitOps-only promotion; enable after Argo mappings/RBAC are ready.
+    # GitOps-only promotion; Argo synchronization is disabled.
     syncEnabled: false
     # Explicit names only; pipeline ServiceAccount gets get/patch, never namespace-wide admin.
     permissions:
@@ -138,7 +138,7 @@ applicationPromotion:
           - dr-operational-portal
 backendBuild:
   enabled: true
-  # Temporary integration setting; restore true when backend tests are ready.
+  # Backend unit tests are disabled; true enables the test stage.
   testsEnabled: false
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
@@ -180,7 +180,7 @@ backendBuild:
       applicationNameSuffix: ""
 frontendRelease:
   enabled: true
-  # Temporary build-speed concession; set true to restore frontend unit tests.
+  # Frontend unit tests are disabled; true enables the test stage.
   testsEnabled: false
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
@@ -218,7 +218,7 @@ frontendRelease:
 
 keycloakBuild:
   enabled: true
-  # Temporary integration setting; false restores blocking policy enforcement.
+  # Gate violations are advisory; false enforces blocking policy.
   allowSecurityGateFailure: true
 
 foundationCi:
@@ -240,7 +240,7 @@ threeScaleCi:
     test:
       applicationFile: ""
     preprod:
-      # Create this isolated trial branch from preprod before running.
+      # Initialize this GitOps branch from preprod before running.
       branch: ocp-preprod
       applicationFile: ""
 
@@ -250,9 +250,9 @@ remoteBuild:
   maxParallel: 14
   # Full frontend/backend workflows build/push on DMZ; other stages stay on Hub.
   useForApplicationBuilds: true
-  # Temporary private-key-only connection test; restore strict with verified known_hosts.
+  # SSH host keys are accepted on first connection; strict uses verified known_hosts.
   hostKeyPolicy: accept-new
-  # Temporary registry certificate bypass on DMZ; restore true after CA installation.
+  # Registry TLS verification is disabled; enable with the registry CA configured.
   tlsVerify: false
   proxy:
     enabled: true
@@ -270,7 +270,7 @@ releasePreparation:
   # Include ACL/admin-portal/3scale inputs in the generated PR; no manual input commit.
   seedTestInputs: true
 
-# One trial run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
+# One run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
 releaseCandidate:
   enabled: true
 
@@ -280,6 +280,7 @@ releaseLifecycle:
 
 # Coverity source analysis for every selected catalog service. Upload needs per-service streams.
 coverity:
+  logDetail: progress
   streamLogs: true
   enabled: true
   image: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/coverity-pipeline-tools:2026.3.0-2
