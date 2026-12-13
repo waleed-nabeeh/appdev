@@ -276,6 +276,11 @@ coverity:
   enabled: false
   image: ""
   authSecretName: coverity-auth
+  credentials:
+    create: false
+    username: ""
+    password: ""
+    caCertificate: ""
   upload:
     enabled: false
     url: ""

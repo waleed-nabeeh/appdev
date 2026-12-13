@@ -267,3 +267,27 @@ buildless capture+analysis analyzed two synthetic TypeScript files. Installed
 version compatibility proof. Full customer projects, server connectivity/upload,
 Angular 21/TypeScript 5.9 coverage, and defect gating remain to be validated.
 To disable the trial, set `coverity.enabled: false` and upgrade the same release.
+
+### Temporary chart-managed username/password Secret
+
+To have Helm create `coverity-auth`, pass the two private credential files while
+upgrading. Do not place their contents in the tracked values file:
+
+```bash
+helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+  -f config/application-build/values.yaml \
+  --set coverity.credentials.create=true \
+  --set-file coverity.credentials.username=/secure/path/coverity-username \
+  --set-file coverity.credentials.password=/secure/path/coverity-password
+```
+
+If needed, add `--set-file coverity.credentials.caCertificate=/secure/path/mofa-ca-chain.pem`.
+Repeat these arguments on subsequent upgrades while Helm manages this Secret.
+Helm stores rendered credentials in its namespace release Secrets; restrict access
+as for other credentials. Do not use `helm template` or `--debug` with real inputs
+in shared logs. The supplied password input file has no trailing newline.
+Skip the separate `oc apply` of coverity-auth.yaml for this approach. If a Secret
+with that name already exists outside Helm, preserve it and use the existing-Secret
+approach instead of forcing adoption. Later switch ownership deliberately before
+turning credentials.create off: Helm can remove the Secret it owns. Server upload
+still requires the actual stream names and upload.enabled=true.

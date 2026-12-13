@@ -1,0 +1,14 @@
+{{- if and .Values.coverity.enabled .Values.coverity.credentials.create }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.coverity.authSecretName | quote }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  username: {{ required "Supply coverity.credentials.username using --set-file" .Values.coverity.credentials.username | b64enc | quote }}
+  password: {{ required "Supply coverity.credentials.password using --set-file" .Values.coverity.credentials.password | b64enc | quote }}
+{{- if .Values.coverity.credentials.caCertificate }}
+  ca.crt: {{ .Values.coverity.credentials.caCertificate | b64enc | quote }}
+{{- end }}
+{{- end }}
