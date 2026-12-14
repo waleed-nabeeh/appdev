@@ -1,4 +1,21 @@
-{{- if and .Values.coverity.enabled .Values.coverity.credentials.create }}
+{{- $existing := (lookup "v1" "Secret" .Release.Namespace .Values.coverity.authSecretName) | default dict }}
+{{- $annotations := dig "metadata" "annotations" dict $existing }}
+{{- $owned := and (eq (get $annotations "meta.helm.sh/release-name") .Release.Name) (eq (get $annotations "meta.helm.sh/release-namespace") .Release.Namespace) }}
+{{- $create := and .Values.coverity.enabled .Values.coverity.credentials.create }}
+{{- if and $create $existing (not $owned) }}
+{{- fail "Coverity Secret already exists outside this Helm release; use it with coverity.credentials.create=false" }}
+{{- end }}
+{{- if or $create $owned }}
+{{- $data := deepCopy (get $existing "data" | default dict) }}
+{{- range $key, $value := dict "username" .Values.coverity.credentials.username "password" .Values.coverity.credentials.password "ca.crt" .Values.coverity.credentials.caCertificate }}
+{{- if $value }}
+{{- $_ := set $data $key ($value | b64enc) }}
+{{- end }}
+{{- end }}
+{{- if not (get $data "auth-key") }}
+{{- $_ := required "First installation requires coverity.credentials.username via --set-file" (get $data "username") }}
+{{- $_ := required "First installation requires coverity.credentials.password via --set-file" (get $data "password") }}
+{{- end }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -6,9 +23,5 @@ metadata:
   namespace: {{ .Release.Namespace }}
 type: Opaque
 data:
-  username: {{ required "Supply coverity.credentials.username using --set-file" .Values.coverity.credentials.username | b64enc | quote }}
-  password: {{ required "Supply coverity.credentials.password using --set-file" .Values.coverity.credentials.password | b64enc | quote }}
-{{- if .Values.coverity.credentials.caCertificate }}
-  ca.crt: {{ .Values.coverity.credentials.caCertificate | b64enc | quote }}
-{{- end }}
+{{ $data | toYaml | indent 2 }}
 {{- end }}

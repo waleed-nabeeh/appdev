@@ -314,14 +314,20 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
 ```
 
 If needed, add `--set-file coverity.credentials.caCertificate=/secure/path/mofa-ca-chain.pem`.
-Repeat these arguments on subsequent upgrades while Helm manages this Secret.
+For subsequent upgrades, use the ordinary Helm command without credential flags.
+The chart looks up the installed Secret and preserves its data when it belongs to
+this release, including the CA certificate. Supply --set-file again only for initial
+creation or when rotating a credential/certificate. Individual fields can be updated
+without resupplying the others. The Helm identity must be able to read the Secret.
 Helm stores rendered credentials in its namespace release Secrets; restrict access
 as for other credentials. Do not use `helm template` or `--debug` with real inputs
 in shared logs. The supplied password input file has no trailing newline.
 Skip the separate `oc apply` of coverity-auth.yaml for this approach. If a Secret
 with that name already exists outside Helm, preserve it and use the existing-Secret
-approach instead of forcing adoption. Later switch ownership deliberately before
-turning credentials.create off: Helm can remove the Secret it owns. Server upload
+approach instead of forcing adoption. With credentials.create=false, an installed Secret owned by this release is still
+rendered and retained automatically. An existing externally managed Secret is
+referenced without being adopted or modified. Transfer ownership deliberately if
+moving credentials to another manager. Server upload
 still requires per-service stream names and upload.enabled=true.
 
 ### Check the server and discover existing streams
