@@ -301,10 +301,43 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
         return result
 
 
+def initialize_inputs(config, seed_path=Path('/configuration/release-inputs.yaml')):
+    """Create the starting input on ocp; preserve an existing validated selection."""
+    from release_candidate import validate_selection
+    require(config['revision'] == 'ocp', 'Release inputs may only be initialized on ocp')
+    release_git = transport(config['repository'], config['revision'])
+    seed = read_yaml(seed_path, projected_root=seed_path.parent, label='Starting release inputs')
+    validate_selection(config, seed)
+    for attempt in range(3):
+        with tempfile.TemporaryDirectory(prefix='release-inputs-') as directory:
+            repo = release_git.checkout(Path(directory))
+            path = safe_path(repo, config['inputsFile'])
+            if path.exists():
+                validate_selection(config, read_yaml(path))
+                print('Existing release inputs preserved on ocp', flush=True)
+                return {'inputs-path': config['inputsFile'],
+                        'inputs-commit': release_git.git(repo, 'rev-parse', 'HEAD').stdout.strip()}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(yaml.safe_dump(seed, sort_keys=False))
+            release_git.git(repo, 'add', '--', config['inputsFile'])
+            release_git.git(repo, '-c', 'user.name=MOFA Pipeline', '-c', 'user.email=pipelines@mofa.gov.sa',
+                            'commit', '-m', 'Initialize manual release inputs')
+            pushed = release_git.git(repo, 'push', 'origin', 'HEAD:refs/heads/ocp', allow_failure=True)
+            if pushed.returncode == 0:
+                print('Starting release inputs committed to ocp; no builds or PR started', flush=True)
+                return {'inputs-path': config['inputsFile'],
+                        'inputs-commit': release_git.git(repo, 'rev-parse', 'HEAD').stdout.strip()}
+            require(any(marker in pushed.stderr.lower() for marker in
+                        ('non-fast-forward', 'fetch first', 'remote contains work')),
+                    'Release input push failed; check ocp write permission and branch policy')
+    raise ValueError('Release branch remained busy; retry preparation')
+
+
 if __name__ == '__main__':
     try:
         configuration = read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'), label='Mounted release configuration')
-        result = prepare(configuration, os.environ.get('BASE_VERSION', ''), os.environ['RUN_ID'])
+        result = (initialize_inputs(configuration) if os.environ.get('INITIALIZE_INPUTS') == 'true' else
+                  prepare(configuration, os.environ.get('BASE_VERSION', ''), os.environ['RUN_ID']))
         for name, value in result.items():
             (Path(os.environ['RESULTS_DIRECTORY']) / name).write_text(value)
     except Exception as error:

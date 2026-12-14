@@ -92,7 +92,48 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: application-release-prepare
-{{- if .Values.releasePreparation.runSelectedPipelines }}
+{{- if .Values.releasePreparation.initializeInputs }}
+spec:
+  description: Create starting release-inputs.yaml directly on UnifiedVisa-Releases/ocp. Preserve existing selections. No builds, PR, deployment or version reservation.
+  results:
+{{- range $name := list "inputs-path" "inputs-commit" }}
+    - {name: {{ $name }}, value: $(tasks.prepare-release.results.{{ $name }})}
+{{- end }}
+  tasks:
+    - name: prepare-release
+      retries: 2
+      taskSpec:
+        results:
+{{- range $name := list "inputs-path" "inputs-commit" }}
+          - name: {{ $name }}
+{{- end }}
+        volumes:
+          - name: configuration
+            configMap: {name: release-prepare-config}
+          - name: git-credentials
+            secret: {secretName: git-credentials}
+        steps:
+          - name: prepare-inputs
+            image: {{ required "threeScaleCi.toolsImage is required" .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: INITIALIZE_INPUTS, value: "true"}
+              - {name: RESULTS_DIRECTORY, value: /tekton/results}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+              - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              cp -R /credentials/git/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+              python3 /configuration/release_prepare.py
+{{- else if .Values.releasePreparation.runSelectedPipelines }}
 {{- if not .Values.releaseCandidate.enabled }}
 {{- fail "releasePreparation.runSelectedPipelines requires releaseCandidate.enabled" }}
 {{- end }}

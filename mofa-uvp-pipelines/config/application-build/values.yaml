@@ -265,7 +265,9 @@ foundationVersioning:
 
 releasePreparation:
   enabled: true
-  # Current combined test: one Prepare starts selected BE/FE/3scale and creates the PR.
+  # Prepare creates/preserves release-inputs.yaml directly on UnifiedVisa-Releases/ocp.
+  initializeInputs: true
+  # Retained combined PR flow, used when initializeInputs=false.
   runSelectedPipelines: true
   # Include ACL/admin-portal/3scale inputs in the generated PR; no manual input commit.
   seedTestInputs: true

@@ -1,3 +1,14 @@
+# Starting release inputs
+
+Start application-release-prepare in devops using service account pipeline. With
+releasePreparation.initializeInputs=true it creates this selection directly in
+UnifiedVisa-Releases/ocp as release-inputs.yaml if missing. Existing valid selections
+are preserved. No parameters, manual Git commit, build, version reservation, PR or
+deployment is required. Results expose the input path and commit.
+
+The remaining text describes the retained combined PR workflow, available with
+releasePreparation.initializeInputs=false.
+
 # Automatic one-Prepare test input
 
 With the current shared values, application-release-prepare automatically stages this

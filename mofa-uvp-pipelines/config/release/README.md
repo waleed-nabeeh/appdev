@@ -1,3 +1,20 @@
+## Current manual release setup
+
+Start **application-release-prepare** in `devops` with service account `pipeline`.
+No parameters, workspaces or separate Git commands are needed. It creates
+`release-inputs.yaml` directly on `UnifiedVisa-Releases/ocp`, selecting ACL backend,
+admin-portal frontend and 3scale if the file is missing. Existing valid selections
+are preserved; edit those in the release repository to change them. Results expose
+`inputs-path` and `inputs-commit`. Repeat runs do not create duplicate commits.
+Direct write permission on `ocp` is required; no force push or PR-policy bypass is used.
+
+This input preparation does not build, reserve versions, deploy or create a PR.
+The separate no-PR release execution launcher is not implemented yet. Existing
+Candidate/Resume and approval execution pipelines remain installed. To restore the
+previous combined Prepare behavior, set `releasePreparation.initializeInputs=false`.
+
+The sections below describe those retained PR-based flows.
+
 # Current test: one Prepare, all commits automatic
 
 After pulling appdev/develop and upgrading Helm with the same application-build
