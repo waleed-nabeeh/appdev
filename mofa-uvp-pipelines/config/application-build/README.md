@@ -391,10 +391,10 @@ own data/service dependencies which must be reachable from the VM.
 
 ## Signing client and cleanup
 
-Signing and signature verification first use cosign already packaged in the signing
-image (executable or CLI archive). Only if neither exists do they use the configured
-internal RHTAS CLI service. The step logs which source it used; no public internet
-endpoint is used to obtain the signing client.
+Signing and signature verification download the cosign CLI archive from the
+configured internal RHTAS CLI service on each run, decompress it and initialize
+the configured trust root. This restores the original tool acquisition behavior;
+no public internet endpoint is used to obtain the signing client.
 
 application-build-pvc-cleanup is enabled and unsuspended, Friday 03:00 Asia/Riyadh,
 with dryRun=false and its cleanup ServiceAccount/RBAC. It deletes only eligible

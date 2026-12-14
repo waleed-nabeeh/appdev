@@ -174,9 +174,10 @@ spec:
         export DOCKER_CONFIG="$(mktemp -d)"
         cp "$authfile" "$DOCKER_CONFIG/config.json"
         chmod 600 "$DOCKER_CONFIG/config.json"
-        COSIGN_PATH=/tmp/promotion-cosign
-        RHTAS_CLIENT_URL={{ $root.Values.rhtas.clientUrl | quote }}
-{{ $root.Files.Get "files/resolve-cosign.sh" | indent 8 }}
+        curl --fail --silent --show-error --location \
+          "{{ $root.Values.rhtas.clientUrl }}/clients/linux/cosign-amd64.gz" --output /tmp/promotion-cosign.gz
+        gzip --decompress /tmp/promotion-cosign.gz
+        chmod +x /tmp/promotion-cosign
         /tmp/promotion-cosign initialize --mirror="{{ $root.Values.rhtas.tufUrl }}" --root="{{ $root.Values.rhtas.tufUrl }}/root.json"
         while IFS=$'\t' read -r service repository tag digest; do
           printf 'Verifying %s:%s at %s\n' "$repository" "$tag" "$digest"
