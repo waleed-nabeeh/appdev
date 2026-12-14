@@ -47,7 +47,7 @@ candidate_after = candidate_render(true)
 candidate_before.each { |key, value| check(candidate_after[key] == value, "Candidate altered existing resource #{key}") }
 check((candidate_after.keys - candidate_before.keys).sort == [
   ['Role', 'release-candidate'], ['RoleBinding', 'release-candidate'],
-  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume']].sort, 'Unexpected coordinator resources')
+  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume'], ['Pipeline','application-release-run']].sort, 'Unexpected coordinator resources')
 entry = candidate_after.fetch(['Pipeline', 'application-release-candidate'])['spec']
 worker = candidate_after.fetch(['Pipeline', 'application-release-candidate-workflow'])['spec']
 check(entry['params'].map { |p| p['name'] } == ['base-version'] && !entry.key?('workspaces'), 'Coordinator must require only product version')

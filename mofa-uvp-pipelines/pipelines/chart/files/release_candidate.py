@@ -252,6 +252,10 @@ def collect_combined(config, inputs, input_commit, input_hash, scripts, captured
 
 def main():
     config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
+    require(os.environ.get('MANUAL_RELEASE', 'false') in ('true', 'false'), 'manual-release must be true or false')
+    manual = os.environ.get('MANUAL_RELEASE', 'false') == 'true'
+    if manual:
+        config = {**config, 'seedTestInputs': False}
     cluster = Cluster(os.environ['RUN_NAMESPACE'])
     run_id, run_name = os.environ['RUN_ID'], os.environ['RUN_NAME']
     base_version = os.environ.get('BASE_VERSION', '')
@@ -265,13 +269,16 @@ def main():
         params = {p['name']: p['value'] for p in original['spec'].get('params', [])}
         require(not params.get('resume-run'), 'Resume the original coordinator, not another recovery run')
         base_version = params.get('base-version', '')
+        manual = params.get('manual-release', 'false') == 'true'
+        if manual:
+            config = {**config, 'seedTestInputs': False}
         run_id, run_name = original['metadata']['uid'], original['metadata']['name']
         require(cluster.get('configmap', 'release-candidate-' + run_id) is not None,
                 'Original retry checkpoint is missing; cannot safely reuse completed work')
         print('Resuming completed work from: ' + run_name, flush=True)
     saved = checkpoint(config, base_version, run_id, run_name, cluster)
     captured = build_all(config, saved, run_id, cluster, reuse_only=bool(resume))
-    result = rp.prepare(config, base_version, run_id, captured=captured)
+    result = rp.prepare(config, base_version, run_id, captured=captured, direct=manual)
     for name, value in result.items():
         (Path('/tekton/results') / name).write_text(value)
 

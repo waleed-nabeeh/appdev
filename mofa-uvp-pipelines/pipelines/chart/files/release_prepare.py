@@ -231,15 +231,17 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None, fou
             'changes': [change]}
 
 
-def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml'), captured=None, planner=None):
+def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/configuration/release-inputs.yaml'), captured=None, planner=None, direct=False):
     require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version),
             'Enter the agreed product base-version as X.Y.Z; no product version is assumed')
     require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', run_id), 'Invalid PipelineRun identity')
     require(isinstance(config.get('reviewers', []), list) and all(isinstance(r, str) and re.fullmatch(r'[0-9a-fA-F-]{36}', r) for r in config.get('reviewers', [])), 'Reviewers must be Azure identity IDs')
     require(config['revision'] == 'ocp', 'Release preparation is restricted to the ocp trial branch')
+    require(not direct or (captured is not None and not planner and not captured.get('seedTestInputs')),
+            'Manual release requires completed builds from committed inputs')
     release_store = ReleaseCatalog({**config['foundationVersioning'], 'directory': 'releases'})
     release_git = transport(config['repository'], config['revision'])
-    request_identity = fingerprint({'config': config, 'baseVersion': base_version, **({'captured': captured} if captured else {}), **({'workflow': 'approval-first'} if planner else {})})
+    request_identity = fingerprint({'config': config, 'baseVersion': base_version, **({'captured': captured} if captured else {}), **({'workflow': 'approval-first'} if planner else {}), **({'manualRelease': True} if direct else {})})
     existing = release_store.request(run_id)
     with tempfile.TemporaryDirectory(prefix='release-proposal-') as directory:
         repo = release_git.checkout(Path(directory))
@@ -247,6 +249,17 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
         inputs_path = safe_path(repo, config['inputsFile'])
         if captured and captured.get('seedTestInputs'):
             stage_test_inputs(inputs_path, seed_path)
+        if direct and existing:
+            previous = existing['manifest']
+            require(previous['preparation']['requestIdentity'] == request_identity, 'Manual release retry inputs differ')
+            name = 'releases/' + previous['release']['id'] + '/release.yaml'
+            path = safe_path(repo, name)
+            if path.exists():
+                require(read_yaml(path) == previous and fingerprint(read_yaml(inputs_path)) == previous['inputs']['sha256'],
+                        'Committed release or inputs changed after manual release')
+                return {'release-version': previous['release']['id'], 'manifest-path': name,
+                        'manifest-commit': release_git.git(repo, 'log', '-1', '--format=%H', '--', name).stdout.strip(),
+                        'pull-request-id': '', 'pull-request-url': ''}
         if captured:
             require(target_commit == captured['inputsCommit'], 'Release ocp branch changed during builds; retain the successful child runs and review the input change')
         if existing:
@@ -270,6 +283,10 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
             if captured and captured.get('seedTestInputs'):
                 manifest['inputs']['origin'] = 'proposal'
                 manifest['inputs']['baseCommit'] = target_commit
+            if direct:
+                manifest['release']['workflow'] = 'manual'
+                manifest['release']['status'] = 'gitops-updated'
+                manifest['release']['deploymentVerified'] = False
             manifest['preparation'] = {'runId': run_id, 'requestIdentity': request_identity, 'createdAt': datetime.now(timezone.utc).isoformat()}
             manifest = release_store.reserve(run_id, base_version, manifest)['manifest']
         # Recreate a missing seed deterministically on task retry without replacing existing inputs.
@@ -283,14 +300,20 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
         require(not manifest_path.exists(), 'Release manifest already exists in the target branch')
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
-        branch = 'release/proposals/' + run_id
-        release_git.git(repo, 'checkout', '-b', branch)
+        branch = config['revision'] if direct else 'release/proposals/' + run_id
+        if not direct:
+            release_git.git(repo, 'checkout', '-b', branch)
         release_git.git(repo, 'add', '--', str(inputs_path.relative_to(repo)), manifest_name)
         # Fixed author/committer dates make a retry reproduce the identical proposal commit.
         release_git.env.update(GIT_AUTHOR_DATE=manifest['preparation']['createdAt'], GIT_COMMITTER_DATE=manifest['preparation']['createdAt'])
         release_git.git(repo, '-c', 'user.name=MOFA Pipeline', '-c', 'user.email=pipelines@mofa.gov.sa',
-                        'commit', '-m', 'Propose release ' + version)
+                        'commit', '-m', ('Record manual release ' if direct else 'Propose release ') + version)
         release_git.git(repo, 'push', 'origin', 'HEAD:refs/heads/' + branch)
+        if direct:
+            print('Manual release recorded on ocp; GitOps updated, Argo deployment health not verified', flush=True)
+            return {'release-version': version, 'manifest-path': manifest_name,
+                    'manifest-commit': release_git.git(repo, 'rev-parse', 'HEAD').stdout.strip(),
+                    'pull-request-id': '', 'pull-request-url': ''}
         pr_id = api_factory(release_git, config.get('apiVersion', '6.0')).proposal(
             'refs/heads/' + branch, 'refs/heads/' + config['revision'], version, manifest_name, config.get('reviewers', []))
         result = {'release-version': version, 'manifest-path': manifest_name,

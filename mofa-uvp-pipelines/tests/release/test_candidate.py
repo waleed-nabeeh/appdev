@@ -228,6 +228,33 @@ class CandidateTest(unittest.TestCase):
                 self.assertEqual(c['imageDigest'], 'sha256:'+'e'*64)
         self.assertEqual(rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured), result)
 
+    def test_manual_release_records_directly_on_ocp_without_pr_and_retries(self):
+        self.record_applications()
+        captured = self.proof()
+        result = rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured, direct=True)
+        manifest = yaml.safe_load((self.f.release / result['manifest-path']).read_text())
+        self.assertEqual(manifest['release']['workflow'], 'manual')
+        self.assertEqual(manifest['release']['status'], 'gitops-updated')
+        self.assertFalse(manifest['release']['deploymentVerified'])
+        self.assertEqual(len(manifest['changes']), 3)
+        self.assertEqual(self.f.pr_calls, [])
+        self.assertEqual(result['pull-request-id'], '')
+        self.assertEqual(self.f.git(self.f.release, 'rev-parse', 'HEAD'), result['manifest-commit'])
+        self.assertEqual(rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured, direct=True), result)
+        self.assertEqual(self.f.pr_calls, [])
+
+    def test_manual_release_rejects_uncommitted_seed_and_moved_inputs(self):
+        self.record_applications()
+        captured = self.proof()
+        with self.assertRaisesRegex(ValueError, 'committed inputs'):
+            rp.prepare(self.config, '2.0.0', UID, captured={**captured, 'seedTestInputs': True}, direct=True)
+        (self.f.release / 'README.md').write_text('changed while building')
+        self.f.git(self.f.release, 'add', '.')
+        self.f.git(self.f.release, 'commit', '-qm', 'move ocp')
+        with self.assertRaisesRegex(ValueError, 'changed during builds'):
+            rp.prepare(self.config, '2.0.0', UID, self.f.API, captured=captured, direct=True)
+        self.assertEqual(self.f.pr_calls, [])
+
     def test_wrong_application_digest_is_rejected(self):
         self.record_applications()
         path = self.f.remotes[self.f.urls['versioning']] / ('environments/preprod/runs/preprod/backend-'+BACK+'.yaml')

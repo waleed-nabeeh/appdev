@@ -1,10 +1,10 @@
 {{- define "release.candidateEntrySpec" }}
 spec:
-  description: Start the combined initial trial, automatically staging the test inputs when configured. Follow the timed child worker through builds and one approval PR.
+  description: {{ if .manual }}Run committed ocp inputs through selected builds and GitOps updates, then record the release on ocp without a PR. Argo sync remains disabled.{{ else }}Start the combined initial trial, automatically staging the test inputs when configured. Follow the timed child worker through builds and one approval PR.{{ end }}
   params:
     - name: base-version
       type: string
-      description: Agreed product X.Y.Z; the current shared values stage the test selection automatically.
+      description: Agreed product X.Y.Z for the next release candidate.
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
@@ -37,7 +37,7 @@ spec:
               name = 'release-candidate-' + uid
               spec = {'pipelineRef': {'name': 'application-release-candidate-workflow'},
                       'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
-                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'base-version', 'value': version}]}
+                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'base-version', 'value': version}{{ if .manual }}, {'name': 'manual-release', 'value': 'true'}{{ end }}]}
               resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
                           'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
                                        'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
@@ -53,7 +53,7 @@ spec:
                   actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
                   raise SystemExit('Existing worker differs from requested inputs')
               pathlib.Path(os.environ['RESULT']).write_text(name)
-              print('Started/reused worker: ' + name + '. Follow this child through all builds and approval PR creation.')
+              print('Started/reused worker: ' + name + '. Follow this child through all builds and {{ if .manual }}manual release recording on ocp{{ else }}approval PR creation{{ end }}.')
 {{- end }}
 {{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -95,10 +95,11 @@ kind: Pipeline
 metadata:
   name: application-release-candidate-workflow
 spec:
-  description: Worker for the combined initial trial. Waits for selected actual builds, then proposes one combined manifest; does not approve/merge/deploy after approval.
+  description: Coordinate selected actual builds and collect one pinned manifest. Default creates an approval PR; manual-release records directly on ocp. Argo deployment health is not checked.
   params:
     - {name: base-version, type: string, default: ""}
     - {name: resume-run, type: string, default: ""}
+    - {name: manual-release, type: string, default: "false"}
   results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
     - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
@@ -109,10 +110,12 @@ spec:
       params:
         - {name: base-version, value: $(params.base-version)}
         - {name: resume-run, value: $(params.resume-run)}
+        - {name: manual-release, value: $(params.manual-release)}
       taskSpec:
         params:
           - {name: base-version, type: string}
           - {name: resume-run, type: string}
+          - {name: manual-release, type: string}
         results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
           - name: {{ $name }}
@@ -131,6 +134,7 @@ spec:
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: BASE_VERSION, value: $(params.base-version)}
               - {name: RESUME_RUN, value: $(params.resume-run)}
+              - {name: MANUAL_RELEASE, value: $(params.manual-release)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAME, value: $(context.pipelineRun.name)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
@@ -146,4 +150,13 @@ spec:
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
               python3 /configuration/release_candidate.py
+{{- end }}
+
+{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-run
+{{ include "release.candidateEntrySpec" (dict "Values" .Values "Release" .Release "manual" true) }}
 {{- end }}

@@ -9,7 +9,18 @@ are preserved; edit those in the release repository to change them. Results expo
 Direct write permission on `ocp` is required; no force push or PR-policy bypass is used.
 
 This input preparation does not build, reserve versions, deploy or create a PR.
-The separate no-PR release execution launcher is not implemented yet. Existing
+After Prepare, start **application-release-run** using service account `pipeline`.
+Enter the agreed `base-version` (for example 1.0.0 for the existing trial series).
+It captures the committed ocp inputs and selected source SHAs, starts the selected
+BE/FE/3scale pipelines, validates actual build completion, reserves the next RC,
+and commits `releases/<RC>/release.yaml` directly to ocp without a PR. Source branches
+and GitOps targets stay as configured. No manual SHA or digest is required.
+The launcher result gives the coordinator run to follow. Successful worker results
+include release-version, manifest-path and manifest-commit; PR results are empty.
+Argo sync remains disabled: completion means GitOps updated, not deployed/healthy.
+If ocp changes during builds, recording stops rather than committing stale inputs.
+Use application-release-resume with the original failed coordinator name to reuse
+existing successful child runs. It does not rerun failed child builds. Existing
 Candidate/Resume and approval execution pipelines remain installed. To restore the
 previous combined Prepare behavior, set `releasePreparation.initializeInputs=false`.
 
