@@ -12,7 +12,9 @@ job="$root/jobs/$job_id"
 local_image="localhost/tekton-build:$job_id"
 build_started=false
 diagnostic_container=""
+test_container=""
 cleanup() {
+  if [ -n "$test_container" ]; then podman rm -f "$test_container" >/dev/null 2>&1 || true; fi
   if [ -n "$diagnostic_container" ]; then podman rm "$diagnostic_container" >/dev/null 2>&1 || true; fi
   if [ "$build_started" = true ]; then
     podman image rm "$local_image" >/dev/null 2>&1 || true
@@ -74,7 +76,7 @@ test "$(podman info --format '{{.Host.Security.Rootless}}')" = true || {
 tls_verify=true
 if [ -f "$job/metadata/tls-verify" ]; then tls_verify=$(cat "$job/metadata/tls-verify"); fi
 case "$tls_verify" in true|false) ;; *) echo 'Invalid registry TLS verification setting.' >&2; exit 1 ;; esac
-if [ "$tls_verify" = false ]; then echo 'Temporary test mode: Podman registry TLS certificate verification is disabled.'; fi
+if [ "$tls_verify" = false ]; then echo 'Registry HTTPS certificate verification is disabled; this setting does not affect encrypted SSH transport.'; fi
 proxy_enabled=false
 if [ -f "$job/metadata/proxy-enabled" ]; then proxy_enabled=$(cat "$job/metadata/proxy-enabled"); fi
 case "$proxy_enabled" in true|false) ;; *) echo 'Invalid DMZ proxy setting.' >&2; exit 1 ;; esac
@@ -89,6 +91,36 @@ if [ "$proxy_enabled" = true ]; then
   export HTTP_PROXY HTTPS_PROXY NO_PROXY
   export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
   echo 'Approved DMZ proxy enabled for Podman registry operations and build containers; runner does not print its values.'
+fi
+operation=build
+if [ -f "$job/metadata/operation" ]; then operation=$(cat "$job/metadata/operation"); fi
+case "$operation" in build|unit-test) ;; *) echo 'Invalid VM operation.' >&2; exit 1 ;; esac
+if [ "$operation" = unit-test ]; then
+  test_image=$(cat "$job/metadata/test-image")
+  test_scope=$(cat "$job/metadata/test-scope")
+  test_project=$(cat "$job/metadata/test-project")
+  test_root=$(cat "$job/metadata/test-root")
+  [[ -n "$test_image" && "$test_image" != -* ]] || { echo 'Invalid test image.' >&2; exit 1; }
+  podman image exists "$test_image" || podman pull --tls-verify="$tls_verify" --authfile "$job/credentials/registry.json" "$test_image"
+  mkdir -p "$job/test-credentials"
+  for credential in nuget.config npm_token; do
+    if [ -s "$job/credentials/$credential" ]; then
+      cp "$job/credentials/$credential" "$job/test-credentials/$credential"
+      chmod 600 "$job/test-credentials/$credential"
+    fi
+  done
+  test_container="mofa-unit-$job_id"
+  echo "Running $test_scope unit tests in a rootless VM container."
+  podman run --rm --name "$test_container" --user 0:0 --http-proxy=true \
+    --workdir /workspace \
+    --volume "$job/source:/workspace:Z" \
+    --volume "$job/test-credentials:/run/mofa-credentials:ro,Z" \
+    --volume "$job/unit-tests.sh:/opt/mofa-unit-tests.sh:ro,Z" \
+    --env "TEST_SCOPE=$test_scope" --env "TEST_PROJECT=$test_project" --env "TEST_ROOT=$test_root" \
+    --entrypoint /bin/bash "$test_image" /opt/mofa-unit-tests.sh
+  test_container=''
+  echo 'TEKTON_UNIT_TEST_STATUS=passed'
+  exit 0
 fi
 image=$(cat "$job/metadata/image")
 context=$(cat "$job/metadata/context")

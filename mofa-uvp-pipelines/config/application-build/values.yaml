@@ -138,8 +138,8 @@ applicationPromotion:
           - dr-operational-portal
 backendBuild:
   enabled: true
-  # Backend unit tests are disabled; true enables the test stage.
-  testsEnabled: false
+  # Backend unit tests execute on the build VM.
+  testsEnabled: true
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
   sourceRevision: preprod
@@ -169,7 +169,7 @@ backendBuild:
     enabled: true
     triggers:
       enabled: true
-      authRequired: false
+      authRequired: true
       targetBranch: preprod
     gitops:
       enabled: true
@@ -180,15 +180,15 @@ backendBuild:
       applicationNameSuffix: ""
 frontendRelease:
   enabled: true
-  # Frontend unit tests are disabled; true enables the test stage.
-  testsEnabled: false
+  # Frontend unit tests execute on the build VM.
+  testsEnabled: true
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
   sourceRevision: preprod
   imageRepository: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
   scanEnabled: true
   verifyEnabled: false
-  allowTestFailure: true
+  allowTestFailure: false
   gitops:
     repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/argocd
     revision: pre-production
@@ -213,7 +213,7 @@ frontendRelease:
       applicationNameSuffix: ""
     triggers:
       enabled: true
-      authRequired: false
+      authRequired: true
       targetBranch: preprod
 
 keycloakBuild:
@@ -248,11 +248,11 @@ remoteBuild:
   enabled: true
   # Shared VM build slots across backend/frontend runs.
   maxParallel: 14
-  # Full frontend/backend workflows build/push on DMZ; other stages stay on Hub.
+  # Unit tests and image build/push run on DMZ; scan/sign/GitOps remain on Hub.
   useForApplicationBuilds: true
-  # SSH host keys are accepted on first connection; strict uses verified known_hosts.
+  # The VM transport uses encrypted SSH, not TLS. Host-key policy controls server identity.
   hostKeyPolicy: accept-new
-  # Registry TLS verification is disabled; enable with the registry CA configured.
+  # Registry HTTPS is separate from SSH; its certificate verification is configured here.
   tlsVerify: false
   proxy:
     enabled: true

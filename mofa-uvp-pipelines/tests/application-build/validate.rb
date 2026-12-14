@@ -55,7 +55,7 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(config['scope'] == scope && config['catalog'].size == (front ? 3 : 17), 'Incorrect allowed catalog')
   check(config['fanoutPipeline'] == "application-#{scope}-build-fanout" && config['npmAuth'] == front, 'Incorrect build scope/workspaces')
   check(config['workspaceSize'] == '3Gi', 'Incorrect storage settings')
-  check(config['testsEnabled'] == false, 'Customer tests must be temporarily disabled for both scopes')
+  check(config['testsEnabled'] == true, 'Customer VM unit tests must be enabled for both scopes')
   check(config['applicationNamePrefix'] == 'pre-' && config['applicationNameSuffix'] == '', 'GitOps must target pre- application names')
   gitops_apps = YAML.load_file("tests/fixtures/application-values/#{scope}-preproduction.yaml").fetch('argocd-applications').fetch('applications')
   config['catalog'].each do |service|
@@ -77,12 +77,11 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(fanout['tasks'].last['name'] == (versioned ? 'record-versions' : 'update-gitops'), 'Wrong final stage')
   config['catalog'].each do |service|
     name = service['name']
-    stages = %w[clone build scan gate sign]
-    stages.insert(1, 'coverity')
+    stages = %w[clone test coverity build scan gate sign]
     lane = [versioned ? 'reserve-versions' : 'resolve-source'] + stages.map { |stage| "#{stage}-#{name}" }
     lane.each_cons(2) { |a, b| check(fanout['tasks'].find { |t| t['name'] == b }['runAfter'] == [a], 'Broken working lane') }
     unit = fanout['tasks'].find { |t| t['name'] == 'test-' + name }
-    check(unit.nil?, 'Disabled tests must be absent from the graph')
+    check(unit && unit.dig('taskRef', 'name') == 'unit-test-dmz' && !unit.key?('onError'), 'VM unit tests must run and block on failure')
     sast = fanout['tasks'].find { |t| t['name'] == 'coverity-' + name }
     check(sast['params'].find { |p| p['name'] == 'capture-paths' }['value'] == service['paths'].join(','), 'Coverity must use each catalog service paths')
     build = fanout['tasks'].find { |t| t['name'] == 'build-' + name }
@@ -132,7 +131,10 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(run['spec']['workspaces'].none? { |w| w['volumeClaimTemplate'] }, 'Launcher must allocate no PVC')
   run['spec']['params'].each { |p| check(launcher['params'].any? { |v| v['name'] == p['name'] }, 'Unknown sample run parameter') }
   listener = get.call('EventListener', scope + '-pr')
-  check(listener.to_json.include?('lastMergeTargetCommit') && !listener.to_json.include?('compareSecret'), 'PR diff inputs and requested auth mode')
+  check(listener.to_json.include?('lastMergeTargetCommit') && listener.to_json.include?('compareSecret'), 'PR diff inputs and requested auth mode')
+  listener_role = get.call('Role', scope + '-pr-listener')
+  check(listener_role['rules'].any? { |r| r['resources'] == ['secrets'] && r['verbs'] == ['get'] && r['resourceNames'] == [scope + '-pr-webhook-auth'] }, 'Webhook listener needs scoped authentication Secret access')
+  check(get.call('Route', scope + '-pr-webhook').dig('spec', 'tls', 'insecureEdgeTerminationPolicy') == 'Redirect', 'Webhook credentials require HTTPS')
   template = get.call('TriggerTemplate', scope + '-azure-pr')
   triggered = template['spec']['resourcetemplates'][0]['spec']
   check(template['spec']['resourcetemplates'][0]['kind'] == 'PipelineRun' && triggered['pipelineRef']['name'] == entry_name, 'PR must use same UI entry Pipeline as manual')
@@ -236,9 +238,9 @@ enabled_documents = YAML.load_stream(enabled_output).compact
   units = enabled_spec['tasks'].select { |t| t['name'].start_with?('test-') }
   check(units.size == (scope == 'frontend' ? 3 : 17), 'Every selected service test must be restorable')
   units.each do |unit|
-    expected = scope == 'frontend' ? 'frontend-unit-test' : 'unit-test'
+    expected = 'unit-test-dmz'
     check(unit['taskRef']['name'] == expected, 'Restored tests must use the existing scope Task')
-    check(scope == 'frontend' ? unit['onError'] == 'continue' : !unit.key?('onError'), 'Restored test failure policy must be preserved')
+    check(!unit.key?('onError'), 'Unit test failures must block both scopes')
     build = enabled_spec['tasks'].find { |t| t['name'] == unit['name'].sub(/^test-/, 'build-') }
     sast = enabled_spec['tasks'].find { |t| t['name'] == unit['name'].sub(/^test-/, 'coverity-') }
     check(build['runAfter'] == [sast ? sast['name'] : unit['name']], 'Restored tests must precede build')
@@ -272,3 +274,10 @@ end
 _, _, old_stream_status = Open3.capture3(*command, '--set', 'coverity.streams.backend=old-scope-stream')
 check(!old_stream_status.success?, 'Scope-wide stream configuration must be rejected')
 puts 'Passed catalog-based Coverity paths and independent service stream mappings'
+
+cleanup = get.call('CronJob', 'application-build-pvc-cleanup')['spec']
+check(cleanup['suspend'] != true && cleanup['schedule'] == '0 3 * * 5' && cleanup['timeZone'] == 'Asia/Riyadh', 'Cleanup CronJob must be active on its agreed schedule')
+cleaner = cleanup.dig('jobTemplate', 'spec', 'template', 'spec')
+check(cleaner['serviceAccountName'] == 'application-build-pvc-cleanup', 'Cleanup must use its dedicated identity')
+check(cleaner['containers'][0]['env'].find { |e| e['name'] == 'DRY_RUN' }['value'] == 'false', 'Cleanup must perform eligible deletions')
+puts 'Passed active cleanup schedule, identity and deletion mode'

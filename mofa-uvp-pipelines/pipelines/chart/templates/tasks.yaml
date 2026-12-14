@@ -385,11 +385,9 @@ spec:
         export DOCKER_CONFIG="$(mktemp -d)"
         cp "$authfile" "$DOCKER_CONFIG/config.json"
         chmod 600 "$DOCKER_CONFIG/config.json"
-        curl --fail --silent --show-error --location \
-          "{{ .Values.rhtas.clientUrl }}/clients/linux/cosign-amd64.gz" \
-          --output /tmp/rhtas-cosign.gz
-        gzip --decompress /tmp/rhtas-cosign.gz
-        chmod +x /tmp/rhtas-cosign
+        COSIGN_PATH=/tmp/rhtas-cosign
+        RHTAS_CLIENT_URL={{ .Values.rhtas.clientUrl | quote }}
+{{ .Files.Get "files/resolve-cosign.sh" | indent 8 }}
         /tmp/rhtas-cosign version
         /tmp/rhtas-cosign initialize --mirror="{{ .Values.rhtas.tufUrl }}" --root="{{ .Values.rhtas.tufUrl }}/root.json"
         /tmp/rhtas-cosign sign --yes \

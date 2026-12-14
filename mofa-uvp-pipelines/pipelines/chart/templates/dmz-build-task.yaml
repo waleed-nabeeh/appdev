@@ -1,8 +1,9 @@
 {{- if .Values.remoteBuild.enabled }}
-{{- if not (has .Values.remoteBuild.hostKeyPolicy (list "strict" "accept-new")) }}
+{{- $root := . }}
+{{- if not (has $root.Values.remoteBuild.hostKeyPolicy (list "strict" "accept-new")) }}
 {{- fail "remoteBuild.hostKeyPolicy must be strict or accept-new" }}
 {{- end }}
-{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.remoteBuild.maxParallel)) }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $root.Values.remoteBuild.maxParallel)) }}
 {{- fail "remoteBuild.maxParallel must be a positive integer" }}
 {{- end }}
 apiVersion: v1
@@ -12,22 +13,36 @@ metadata:
 data:
   runner.sh: |
 {{ .Files.Get "files/dmz-build-runner.sh" | indent 4 }}
+  unit-tests.sh: |
+{{ .Files.Get "files/dmz-unit-tests.sh" | indent 4 }}
+{{- range $operation := list "build" "unit-test" }}
 ---
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: build-image-dmz
+  name: {{ ternary "build-image-dmz" "unit-test-dmz" (eq $operation "build") }}
 spec:
   params:
+{{- if eq $operation "build" }}
     - {name: image, type: string}
     - {name: context, type: string, default: "."}
     - {name: containerfile, type: string, default: Containerfile}
     - {name: build-args, type: array, default: []}
     - {name: diagnostic-base-image, type: string, default: ""}
+{{- else }}
+    - {name: scope, type: string}
+    - {name: project, type: string}
+    - {name: test-root, type: string}
+    - {name: test-image, type: string}
+{{- end }}
     - {name: nuget-credential-url, type: string, default: ""}
   results:
+{{- if eq $operation "build" }}
     - name: image-digest
     - name: image-url
+{{- else }}
+    - name: status
+{{- end }}
   workspaces:
     - name: source
     - name: registry-auth
@@ -38,35 +53,37 @@ spec:
   volumes:
     - name: ssh-auth
       secret:
-        secretName: {{ .Values.remoteBuild.sshSecretName }}
-{{- if .Values.remoteBuild.proxy.enabled }}
+        secretName: {{ $root.Values.remoteBuild.sshSecretName }}
+{{- if $root.Values.remoteBuild.proxy.enabled }}
     - name: dmz-proxy
       secret:
-        secretName: {{ .Values.remoteBuild.proxy.secretName }}
+        secretName: {{ $root.Values.remoteBuild.proxy.secretName }}
 {{- end }}
     - name: runner
       configMap:
         name: dmz-build-runner
   steps:
-    - name: build-and-push-dmz
-      image: {{ .Values.images.git }}
+    - name: {{ ternary "build-and-push-dmz" "run-unit-tests-dmz" (eq $operation "build") }}
+      image: {{ $root.Values.images.git }}
+{{- if eq $operation "build" }}
       args: ["$(params.build-args[*])"]
+{{- end }}
       volumeMounts:
         - {name: ssh-auth, mountPath: /ssh-auth, readOnly: true}
-{{- if .Values.remoteBuild.proxy.enabled }}
+{{- if $root.Values.remoteBuild.proxy.enabled }}
         - {name: dmz-proxy, mountPath: /dmz-proxy, readOnly: true}
 {{- end }}
         - {name: runner, mountPath: /opt/dmz-build, readOnly: true}
       env:
-        - {name: DMZ_PROXY_ENABLED, value: {{ .Values.remoteBuild.proxy.enabled | quote }}}
-        - {name: DMZ_TLS_VERIFY, value: {{ .Values.remoteBuild.tlsVerify | quote }}}
-        - {name: DMZ_HOST_KEY_POLICY, value: {{ .Values.remoteBuild.hostKeyPolicy | quote }}}
-        - {name: DMZ_HOST, value: {{ .Values.remoteBuild.host | quote }}}
-        - {name: DMZ_USER, value: {{ .Values.remoteBuild.user | quote }}}
-        - {name: DMZ_PORT, value: {{ .Values.remoteBuild.port | quote }}}
-        - {name: DMZ_ROOT, value: {{ .Values.remoteBuild.workRoot | quote }}}
-        - {name: DMZ_MAX_BUILDS, value: {{ .Values.remoteBuild.maxParallel | quote }}}
-        - {name: DMZ_WAIT_SECONDS, value: {{ .Values.remoteBuild.waitSeconds | quote }}}
+        - {name: DMZ_PROXY_ENABLED, value: {{ $root.Values.remoteBuild.proxy.enabled | quote }}}
+        - {name: DMZ_TLS_VERIFY, value: {{ $root.Values.remoteBuild.tlsVerify | quote }}}
+        - {name: DMZ_HOST_KEY_POLICY, value: {{ $root.Values.remoteBuild.hostKeyPolicy | quote }}}
+        - {name: DMZ_HOST, value: {{ $root.Values.remoteBuild.host | quote }}}
+        - {name: DMZ_USER, value: {{ $root.Values.remoteBuild.user | quote }}}
+        - {name: DMZ_PORT, value: {{ $root.Values.remoteBuild.port | quote }}}
+        - {name: DMZ_ROOT, value: {{ $root.Values.remoteBuild.workRoot | quote }}}
+        - {name: DMZ_MAX_BUILDS, value: {{ $root.Values.remoteBuild.maxParallel | quote }}}
+        - {name: DMZ_WAIT_SECONDS, value: {{ $root.Values.remoteBuild.waitSeconds | quote }}}
         - {name: JOB_ID, value: $(context.taskRun.uid)}
         - {name: SOURCE_DIR, value: $(workspaces.source.path)/source}
         - {name: REGISTRY_AUTH, value: $(workspaces.registry-auth.path)}
@@ -75,13 +92,26 @@ spec:
         - {name: NUGET_AUTH_BOUND, value: $(workspaces.nuget-auth.bound)}
         - {name: NUGET_AUTH, value: $(workspaces.nuget-auth.path)}
         - {name: NUGET_CREDENTIAL_URL, value: $(params.nuget-credential-url)}
-        - {name: NUGET_USER_CONFIG_PATH, value: {{ .Values.remoteBuild.nugetUserConfigPath | quote }}}
+        - {name: NUGET_USER_CONFIG_PATH, value: {{ $root.Values.remoteBuild.nugetUserConfigPath | quote }}}
+{{- if eq $operation "build" }}
         - {name: DIAGNOSTIC_BASE_IMAGE, value: $(params.diagnostic-base-image)}
         - {name: BUILD_IMAGE, value: $(params.image)}
         - {name: BUILD_CONTEXT, value: $(params.context)}
         - {name: CONTAINERFILE, value: $(params.containerfile)}
         - {name: RESULT_DIGEST, value: $(results.image-digest.path)}
         - {name: RESULT_IMAGE, value: $(results.image-url.path)}
+{{- else }}
+        - {name: BUILD_IMAGE, value: $(params.test-image)}
+        - {name: BUILD_CONTEXT, value: "."}
+        - {name: CONTAINERFILE, value: Containerfile}
+        - {name: TEST_IMAGE, value: $(params.test-image)}
+        - {name: TEST_SCOPE, value: $(params.scope)}
+        - {name: TEST_PROJECT, value: $(params.project)}
+        - {name: TEST_ROOT, value: $(params.test-root)}
+        - {name: RESULT_TEST_STATUS, value: $(results.status.path)}
+{{- end }}
+        - {name: DMZ_OPERATION, value: {{ $operation | quote }}}
       script: |
-{{ .Files.Get "files/dmz-build-client.sh" | indent 8 }}
+{{ $root.Files.Get "files/dmz-build-client.sh" | indent 8 }}
+{{- end }}
 {{- end }}

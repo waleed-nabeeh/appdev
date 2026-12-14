@@ -4,6 +4,7 @@
 {{- $settings := .settings }}
 {{- $frontend := eq $scope "frontend" }}
 {{- $testsEnabled := $settings.testsEnabled }}
+{{- $vmTests := and $root.Values.remoteBuild.enabled $root.Values.remoteBuild.useForApplicationBuilds }}
 {{- $catalog := $root.Files.Get (printf "files/%s-services.json" $scope) | fromJsonArray }}
 {{- $selected := $settings.selectedServices }}
 {{- $gitops := and $settings.dispatch.enabled $settings.dispatch.gitops.enabled }}
@@ -225,13 +226,27 @@ spec:
       onError: continue
 {{- end }}
       taskRef:
-        name: {{ ternary "frontend-unit-test" "unit-test" $frontend }}
+        name: {{ if $vmTests }}unit-test-dmz{{ else }}{{ ternary "frontend-unit-test" "unit-test" $frontend }}{{ end }}
       params:
         - name: project
           value: {{ $service.project | quote }}
+{{- if $vmTests }}
+        - {name: scope, value: {{ $scope | quote }}}
+        - {name: test-root, value: {{ ternary (printf "apps/%s" $service.project) (dir (dir $service.project)) $frontend | quote }}}
+        - {name: test-image, value: {{ ternary $root.Values.images.nodejs24 $root.Values.images.dotnet $frontend | quote }}}
+{{- if not $frontend }}
+        - {name: nuget-credential-url, value: {{ $settings.sourceUrl | quote }}}
+{{- end }}
+{{- end }}
       workspaces:
         - name: source
           workspace: source-{{ $service.name }}
+{{- if $vmTests }}
+        - {name: registry-auth, workspace: registry-auth}
+{{- if not $frontend }}
+        - {name: nuget-auth, workspace: git-credentials}
+{{- end }}
+{{- end }}
 {{- if $frontend }}
         - name: npm-auth
           workspace: npm-auth

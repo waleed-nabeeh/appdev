@@ -113,5 +113,5 @@ if [[ "$UPLOAD" = true ]]; then
   run_stage upload cov-commit-defects "${args[@]}"
   printf 'Coverity analysis and server upload completed: %s\n' "$SERVICE"
 else
-  echo 'Coverity analysis completed; server upload is disabled.'
+  printf 'Coverity analysis completed: %s\n' "$SERVICE"
 fi

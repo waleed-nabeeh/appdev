@@ -13,6 +13,8 @@ done
 for path in "$BUILD_CONTEXT" "$CONTAINERFILE"; do
   case "$path" in ""|/*|..|../*|*/../*|*/..) echo 'Build paths must be repository-relative' >&2; exit 1 ;; esac
 done
+DMZ_OPERATION=${DMZ_OPERATION:-build}
+case "$DMZ_OPERATION" in build|unit-test) ;; *) echo 'Invalid VM operation.' >&2; exit 1 ;; esac
 DMZ_TLS_VERIFY=${DMZ_TLS_VERIFY:-true}
 case "$DMZ_TLS_VERIFY" in true|false) ;; *) echo 'tlsVerify must be true or false.' >&2; exit 1 ;; esac
 test -s /ssh-auth/ssh-privatekey
@@ -22,7 +24,7 @@ case "${DMZ_HOST_KEY_POLICY:-strict}" in
     host_key_check=yes ;;
   accept-new)
     host_key_check=accept-new
-    echo 'SSH test mode: accept-new. A new host key is trusted on first contact for this TaskRun only.' ;;
+    echo 'Encrypted SSH transport; host-key policy: accept-new for this TaskRun.' ;;
   *) echo 'hostKeyPolicy must be strict or accept-new.' >&2; exit 1 ;;
 esac
 local_work=$(mktemp -d)
@@ -118,15 +120,33 @@ printf '%s' "$BUILD_CONTEXT" > "$local_work/metadata/context"
 printf '%s' "$CONTAINERFILE" > "$local_work/metadata/containerfile"
 : > "$local_work/metadata/build-args0"
 for argument in "$@"; do printf '%s\0' "$argument" >> "$local_work/metadata/build-args0"; done
+printf '%s' "$DMZ_OPERATION" > "$local_work/metadata/operation"
+if [ "$DMZ_OPERATION" = unit-test ]; then
+  printf '%s' "$TEST_SCOPE" > "$local_work/metadata/test-scope"
+  printf '%s' "$TEST_PROJECT" > "$local_work/metadata/test-project"
+  printf '%s' "$TEST_ROOT" > "$local_work/metadata/test-root"
+  printf '%s' "$TEST_IMAGE" > "$local_work/metadata/test-image"
+  cp /opt/dmz-build/unit-tests.sh "$local_work/unit-tests.sh"
+fi
 cp /opt/dmz-build/runner.sh "$local_work/runner.sh"
 # Relative work roots are resolved under the SSH account's home directory.
 ssh_vm "umask 077; test ! -e '$remote_dir' && mkdir -p -- '$remote_dir/source' '$remote_dir/credentials'"
 remote_created=true
 printf 'Transferring full repository build context for task %s to %s\n' "$JOB_ID" "$DMZ_HOST"
 tar -C "$SOURCE_DIR" --exclude=.git -czf - . | ssh_vm "tar --no-same-owner -xzf - -C '$remote_dir/source'"
-tar -C "$local_work" -czf - credentials metadata runner.sh | ssh_vm "tar --no-same-owner -xzf - -C '$remote_dir'"
+if [ "$DMZ_OPERATION" = unit-test ]; then
+  tar -C "$local_work" -czf - credentials metadata runner.sh unit-tests.sh | ssh_vm "tar --no-same-owner -xzf - -C '$remote_dir'"
+else
+  tar -C "$local_work" -czf - credentials metadata runner.sh | ssh_vm "tar --no-same-owner -xzf - -C '$remote_dir'"
+fi
 runner_started=true
 ssh_vm "bash '$remote_dir/runner.sh' '$DMZ_ROOT' '$JOB_ID' '$DMZ_MAX_BUILDS' '$DMZ_WAIT_SECONDS'" | tee "$local_work/build.log"
+if [ "$DMZ_OPERATION" = unit-test ]; then
+  grep -qx 'TEKTON_UNIT_TEST_STATUS=passed' "$local_work/build.log" || { echo 'VM did not report successful unit tests.' >&2; exit 1; }
+  printf passed > "$RESULT_TEST_STATUS"
+  echo 'VM unit tests completed successfully.'
+  exit 0
+fi
 digest=$(sed -n 's/^TEKTON_IMAGE_DIGEST=//p' "$local_work/build.log" | tail -n 1)
 printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo 'VM returned no valid image digest.' >&2; exit 1; }
 printf '%s' "$digest" > "$RESULT_DIGEST"

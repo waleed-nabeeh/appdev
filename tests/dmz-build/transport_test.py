@@ -7,8 +7,10 @@ import subprocess
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
-CLIENT = (REPO / 'pipelines/chart/files/dmz-build-client.sh').read_text()
-RUNNER = REPO / 'pipelines/chart/files/dmz-build-runner.sh'
+PACKAGE = REPO / 'mofa-uvp-pipelines'
+CLIENT = (PACKAGE / 'pipelines/chart/files/dmz-build-client.sh').read_text()
+RUNNER = PACKAGE / 'pipelines/chart/files/dmz-build-runner.sh'
+UNIT_TESTS = PACKAGE / 'pipelines/chart/files/dmz-unit-tests.sh'
 
 
 def executable(path, text):
@@ -88,7 +90,7 @@ if args[0] == 'create':
     assert '--pull=never' in args and '--network=none' in args
     print('diagnostic-container'); sys.exit(0)
 if args[0] == 'rm':
-    assert args[1] == 'diagnostic-container'; sys.exit(0)
+    assert args[1] == 'diagnostic-container' or '-f' in args; sys.exit(0)
 if args[0] == 'export':
     import io, tarfile
     with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
@@ -98,8 +100,27 @@ if args[0] == 'export':
     sys.exit(0)
 if args[0] == 'info':
     print('true'); sys.exit(0)
+if args[:2] == ['image', 'exists']:
+    sys.exit(0)
 if args[:2] == ['image', 'inspect']:
     print('sha256:fixture linux/amd64'); sys.exit(0)
+if args[0] == 'run' and '--name' in args:
+    assert args[args.index('--user')+1] == '0:0'
+    assert '--http-proxy=true' in args and '--privileged' not in args
+    assert '--authfile' not in args
+    values = [args[i+1] for i,v in enumerate(args) if v == '--env']
+    assert 'TEST_SCOPE='+os.environ['TEST_SCOPE'] in values
+    assert 'TEST_PROJECT='+os.environ['TEST_PROJECT'] in values
+    assert 'TEST_ROOT='+os.environ['TEST_ROOT'] in values
+    volumes = [args[i+1] for i,v in enumerate(args) if v == '--volume']
+    source = pathlib.Path(next(v.split(':')[0] for v in volumes if ':/workspace:' in v))
+    creds = pathlib.Path(next(v.split(':')[0] for v in volumes if ':/run/mofa-credentials:' in v))
+    assert (source/'shared/shared.csproj').is_file() and not (source/'.git').exists()
+    assert not creds.is_relative_to(source)
+    assert not (creds/'registry.json').exists(), 'Unit containers must not receive registry credentials'
+    assert any(':/opt/mofa-unit-tests.sh:ro,Z' in v for v in volumes)
+    if os.environ.get('MOCK_FAIL') == 'unit-test': sys.exit(31)
+    print('fixture unit tests executed'); sys.exit(0)
 if args[0] == 'run':
     assert '--pull=never' in args and '--network=none' in args
     assert args[args.index('--entrypoint')+1] == '/bin/sh'
@@ -175,7 +196,7 @@ sys.exit(2)
                        'HTTPS_PROXY':'http://fixture-user:fixture-pass@proxy.example:8080',
                        'NO_PROXY':'localhost,quay.example,azure.example'}.items():
         (proxy/key).write_text(value+'\r\n')
-    script = CLIENT.replace('/dmz-proxy', str(proxy)).replace('/ssh-auth', str(ssh_auth)).replace('/opt/dmz-build/runner.sh', str(RUNNER))
+    script = CLIENT.replace('/dmz-proxy', str(proxy)).replace('/ssh-auth', str(ssh_auth)).replace('/opt/dmz-build/runner.sh', str(RUNNER)).replace('/opt/dmz-build/unit-tests.sh', str(UNIT_TESTS))
     client_path = root / 'client.sh'
     client_path.write_text(script)
     env = dict(os.environ, PATH=str(bin_dir)+':'+os.environ['PATH'], MOCK_REMOTE=str(remote),
@@ -268,6 +289,21 @@ sys.exit(2)
     assert (remote/'tekton-builds/slots/max-builds').read_text() == '14'
     env['DMZ_MAX_BUILDS'] = '14'
     print('PASS: pipeline automatically raises stored limit to 14 and stale runs cannot lower it')
+    for scope in ('backend', 'frontend'):
+        for fail in (False, True):
+            case = root / ('unit-'+scope+('-fail' if fail else '-pass'))
+            case.mkdir()
+            result = subprocess.run(['bash', str(client_path)], env=dict(env,
+                JOB_ID=case.name, DMZ_OPERATION='unit-test', TEST_SCOPE=scope,
+                TEST_PROJECT='acl.csproj' if scope=='backend' else 'admin-portal', TEST_ROOT='services/acl' if scope=='backend' else 'apps/admin-portal',
+                TEST_IMAGE='registry.example/test-sdk:1', NPM_AUTH_BOUND='true' if scope=='frontend' else 'false',
+                EXPECT_NPM='true' if scope=='frontend' else 'false', RESULT_TEST_STATUS=str(case/'status'),
+                MOCK_FAIL='unit-test' if fail else ''), text=True, capture_output=True)
+            assert (result.returncode == 0) == (not fail), (result.stdout,result.stderr)
+            assert (case/'status').exists() == (not fail)
+            if not fail: assert (case/'status').read_text() == 'passed'
+            assert not (remote/'tekton-builds/jobs'/case.name).exists()
+    print('PASS: backend/frontend VM unit transport uses private mounts, propagates failure and cleans jobs')
     (ssh_auth/'known_hosts').unlink()
     result = subprocess.run(['bash', str(client_path)], env=dict(env, JOB_ID='missing-host',
                             NPM_AUTH_BOUND='false'), text=True, capture_output=True)

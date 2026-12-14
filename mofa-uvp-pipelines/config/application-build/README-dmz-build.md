@@ -1,8 +1,9 @@
-# DMZ image build operation
+# DMZ build and unit test operation
 
-The active frontend/backend build pipelines call build-image-dmz. Only image
-build/push executes over SSH on the configured VM; source selection, scanning,
-security gating, signing, GitOps and version records remain on OpenShift.
+The active frontend/backend pipelines use unit-test-dmz and build-image-dmz.
+Unit tests and image build/push execute on the VM through encrypted SSH; TLS is
+not part of the SSH protocol. Source selection, scanning, image security gating,
+signing, GitOps and version records remain on OpenShift.
 
 The configured build account uses rootless Podman with isolated per-slot
 storage under the configured workRoot. Customer values allow 14 shared slots
@@ -20,8 +21,9 @@ steps. Source-controlled build code can still read credentials made available to
 it; separate read-only package credentials from GitOps writers as a security action.
 
 Existing configuration retains hostKeyPolicy=accept-new and tlsVerify=false.
-Obtain the trusted host key and registry CA before enabling strict SSH/TLS
-verification.
+SSH host-key validation and registry HTTPS certificate verification are separate
+controls. A verified known_hosts entry enables strict SSH host identity checking;
+the registry CA enables HTTPS certificate verification.
 The runner must not be pointed at a guessed replacement host with these settings.
 
 ## Troubleshooting

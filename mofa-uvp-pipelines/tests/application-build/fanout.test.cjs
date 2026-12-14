@@ -71,6 +71,7 @@ function verify(docs, scope, count) {
   for (const service of selected) {
     const unit = tasks.find(t => t.name === 'test-' + service);
     const build = tasks.find(t => t.name === 'build-' + service);
+    if (unit) check(unit.taskRef.name === 'unit-test-dmz', 'Selected unit tests must execute on the VM');
     check(build.taskRef.name === 'build-image-dmz', 'Every selected customer lane must build on DMZ');
     check(Boolean(unit) === testsEnabled, 'Test presence must follow the scope configuration');
     const sast = tasks.find(t => t.name === 'coverity-' + service);

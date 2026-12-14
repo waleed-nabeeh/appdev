@@ -19,9 +19,10 @@ All repository URLs are set in values.yaml. The chart enables 17 backend service
 generic Helm chart publication, and the 3scale pipeline/launcher. All customer
 installation settings are in this directory's `values.yaml`; no separate 3scale
 or chart-publishing values overlay is needed.
-Image build/push runs on the configured DMZ VM; scan, gate, sign and GitOps work
-remain in OpenShift. Both build arguments remain dev. Tests are disabled in the
-current customer configuration; changing source branch does not change build args.
+Image build/push and backend/frontend unit tests run on the configured DMZ VM.
+Source scanning, image security gates, signing and GitOps work remain in OpenShift.
+Both build arguments remain dev; changing source branch does not change build args.
+Unit test failures block both frontend and backend lanes.
 
 The backend catalog includes gateway-service, payment-service and authserver-service.
 Gateway source is under gateways/web; its GitOps keys remain pre-gateway-service,
@@ -183,7 +184,7 @@ environment after installation.
 The shared `values.yaml` enables `coverity.enabled` for every selected service in
 the existing catalogs: 17 backend services and 3 frontend portals. It adds no scans
 for unselected services; 3scale is unchanged. The flow is
-clone pinned source -> optional existing unit tests -> Coverity capture/analysis
+clone pinned source -> VM unit tests -> Coverity capture/analysis
 -> existing image build -> RHACS scan/gate -> sign -> GitOps/versioning. The
 selected-only dispatcher retains Coverity only when its matching service is selected.
 Capture/analysis failures block the lane and therefore the combined release PR.
@@ -230,9 +231,9 @@ zero or missing capture counts fail rather than report a successful empty scan.
 
 ### Server upload authentication
 
-No server credential is needed while `coverity.upload.enabled: false` (current
-setting). The license enables analysis; server credentials authorize uploading
-results. An auth-key FILE is optional: use either an admin-issued authentication
+The Black Duck Coverity integration captures and analyzes the selected source.
+Server publishing is controlled by `coverity.upload.enabled`. The license enables
+analysis; server credentials authorize publishing results. An auth-key FILE is optional: use either an admin-issued authentication
 key OR a permitted scanner username/password. Do not paste credentials into values.
 Create the same Secret name configured in `coverity.authSecretName`:
 
@@ -338,3 +339,55 @@ then enable upload for the selected scans. If no suitable streams are visible,
 the Coverity administrator must identify or provision the intended destinations.
 TLS/authentication failures remain errors. The check has a five-minute timeout.
 The image uses imagePullPolicy=IfNotPresent to reuse a node's cached image.
+
+## Azure webhook authentication
+
+Both backend and frontend listeners require HTTPS Basic authentication. Use the
+same credentials in the Azure DevOps service-hook settings:
+
+- Username: `azure-devops`
+- Password: the supplied webhook password (stored only in the private Secret material)
+
+Apply the privately prepared `mofa-webhook-secrets.yaml` from the bastion before
+upgrading the chart. It sets the `authorization` key in backend-pr-webhook-auth and
+frontend-pr-webhook-auth. The listeners compare the complete Authorization header
+against those Secrets. No password is stored in this repository or tracked values.
+Keep each webhook on its existing HTTPS route and repository/target-branch filters.
+Manual console starts do not need a webhook password. Changing authentication does
+not change source selection, PR checks or the release approval process.
+
+## Unit tests on the VM
+
+With testsEnabled=true and remote image builds active, each selected lane uses
+`unit-test-dmz` before Coverity and image building. It reuses the same SSH runner,
+rootless Podman slots, full source transfer and private feed/proxy credentials.
+The existing dotnet and nodejs24 image references supply the test containers.
+No SDK or npm package installation takes place on Hub for this stage.
+
+Backend: discover `*Tests.csproj` below the selected service root, restore their
+packages, run `dotnet test`, and require a TRX result with executed tests. The
+application csproj itself is not treated as a test project. Frontend: install test
+dependencies and run the selected Nx test target with watch mode off and
+passWithNoTests=false. Both scopes block on test failure.
+
+The supplied backend snapshot contains test projects for 15 services. Gateway and
+authserver have no matching test projects; their test stage reports that explicitly
+and fails. Add real tests in source before expecting those lanes to pass. Start
+customer validation with acl-service and admin-portal. Test projects may have their
+own data/service dependencies which must be reachable from the VM.
+
+## Signing client and cleanup
+
+Signing and signature verification first use cosign already packaged in the signing
+image (executable or CLI archive). Only if neither exists do they use the configured
+internal RHTAS CLI service. The step logs which source it used; no public internet
+endpoint is used to obtain the signing client.
+
+application-build-pvc-cleanup is enabled and unsuspended, Friday 03:00 Asia/Riyadh,
+with dryRun=false and its cleanup ServiceAccount/RBAC. It deletes only eligible
+completed-run PVCs, preserving active pods. From the bastion, check actual execution:
+
+```bash
+oc -n devops get cronjob application-build-pvc-cleanup
+oc -n devops get jobs --sort-by=.metadata.creationTimestamp
+```

@@ -226,7 +226,7 @@ foundationCi:
   registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
   workspaceSize: 1Gi
 
-# Only image build/push runs on the VM; all other stages stay on Hub.
+# With remote builds active, unit tests and image build/push run on the VM.
 remoteBuild:
   enabled: false
   useForApplicationBuilds: false
