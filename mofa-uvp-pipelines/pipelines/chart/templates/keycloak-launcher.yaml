@@ -1,0 +1,98 @@
+{{- if .Values.keycloakBuild.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: keycloak-launcher
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: keycloak-launcher
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: keycloak-launcher
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-keycloak-run
+spec:
+  description: Build, scan, publish and sign a Keycloak image using a fresh workspace and existing Secrets. No deployment. Follow the child PipelineRun for completion status.
+  params:
+    - {name: image-tag, type: string, default: ""}
+    - {name: source-revision, type: string, default: {{ .Values.keycloakBuild.sourceRevision | quote }}}
+  results:
+    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+  tasks:
+    - name: launch
+      params:
+        - {name: image-tag, value: $(params.image-tag)}
+        - {name: source-revision, value: $(params.source-revision)}
+      taskSpec:
+        params:
+          - {name: image-tag, type: string}
+          - {name: source-revision, type: string}
+        results:
+          - name: pipeline-run
+        steps:
+          - name: launch
+            image: {{ required "keycloakBuild.launcherImage is required" .Values.keycloakBuild.launcherImage | quote }}
+            env:
+              - {name: IMAGE_TAG, value: $(params.image-tag)}
+              - {name: SOURCE_REVISION, value: $(params.source-revision)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
+              - {name: WORKSPACE_SIZE, value: {{ .Values.keycloakBuild.workspaceSize | quote }}}
+              - {name: RUN_RESULT, value: $(results.pipeline-run.path)}
+            script: |
+              #!/usr/bin/env python3
+              import json
+              import os
+              from pathlib import Path
+              import re
+              import subprocess
+              import sys
+
+              image_tag = os.environ['IMAGE_TAG']
+              revision = os.environ['SOURCE_REVISION']
+              if image_tag and (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', image_tag) or image_tag.startswith('candidate-')):
+                  sys.exit('Invalid image-tag; leave empty for the source commit tag')
+              check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
+              if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
+                  sys.exit('Source revision must be a valid branch')
+              params = {'source-revision': revision, 'source-commit': '', 'image-tag': image_tag}
+              run = {
+                  'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                  'metadata': {'generateName': 'keycloak-build-', 'namespace': os.environ['RUN_NAMESPACE']},
+                  'spec': {
+                      'pipelineRef': {'name': 'application-keycloak-build'},
+                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                      'timeouts': {'pipeline': '1h0m0s'},
+                      'params': [{'name': name, 'value': value} for name, value in params.items()],
+                      'workspaces': [
+                          {'name': 'source', 'volumeClaimTemplate': {'spec': {
+                              'accessModes': ['ReadWriteOnce'],
+                              'resources': {'requests': {'storage': os.environ['WORKSPACE_SIZE']}}}}},
+                          {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
+                          {'name': 'registry-auth', 'secret': {'secretName': 'registry-auth'}}]}}
+              created = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-',
+                                        '-o', 'jsonpath={.metadata.name}'],
+                                       input=json.dumps(run), text=True, capture_output=True)
+              if created.returncode:
+                  sys.exit('Could not create the PipelineRun; check launcher service account permissions and admission policy')
+              name = created.stdout.strip()
+              if not re.fullmatch(r'keycloak-build-[a-z0-9-]+', name):
+                  sys.exit('Unexpected PipelineRun name returned by API')
+              Path(os.environ['RUN_RESULT']).write_text(name)
+              print('Started Keycloak PipelineRun: ' + name)
+              print('Follow this child run for completion status; launcher success only confirms creation.')
+{{- end }}

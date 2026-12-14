@@ -166,6 +166,7 @@ rhacs:
 # Prebuilt JDBC/provider JARs; no external package downloads or proxy Secret.
 keycloakBuild:
   enabled: false
+  launcherImage: quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops/3scale-pipeline-tools:1.0.0
   allowSecurityGateFailure: false
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/integration-rhsso
   sourceRevision: keycloak-custom

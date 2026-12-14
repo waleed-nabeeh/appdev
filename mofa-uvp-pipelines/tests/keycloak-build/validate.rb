@@ -59,6 +59,59 @@ check(tasks['sign-image']['params'][0]['value'] == '$(tasks.push-image.results.i
 run = YAML.safe_load(index.fetch(['ConfigMap', 'keycloak-build-run-template'])['data']['pipelinerun.yaml'])
 check(run.dig('spec', 'pipelineRef', 'name') == 'application-keycloak-build', 'Run references wrong pipeline')
 check(run.dig('spec', 'taskRunTemplate', 'serviceAccountName') == 'pipeline', 'Run service account')
+launcher = index.fetch(['Pipeline', 'application-keycloak-run'])['spec']
+check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
+role = index.fetch(['Role', 'keycloak-launcher'])
+check(role['rules'] == [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Launcher must use namespace-scoped create permission')
+launch_script = launcher['tasks'][0]['taskSpec']['steps'][0]['script']
+Dir.mktmpdir('keycloak-launcher-test') do |dir|
+  script_path = File.join(dir, 'launch.py')
+  File.write(script_path, launch_script)
+  harness = <<~'PYTEST'
+    import json, os, pathlib, runpy, subprocess, sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    script, directory = sys.argv[1:]
+    os.environ.update(IMAGE_TAG='', SOURCE_REVISION='keycloak-custom', RUN_NAMESPACE='devops',
+                      RUN_SERVICE_ACCOUNT='pipeline', WORKSPACE_SIZE='3Gi', RUN_RESULT=directory+'/result')
+    def invoke(tag='', revision='keycloak-custom', fail=False):
+        os.environ.update(IMAGE_TAG=tag, SOURCE_REVISION=revision)
+        created=[]
+        def command(args, **kwargs):
+            if args[0]=='git':
+                return subprocess.CompletedProcess(args, 0 if revision=='keycloak-custom' else 1)
+            resource=json.loads(kwargs['input'])
+            created.append(resource)
+            spec=resource['spec']
+            assert spec['pipelineRef']=={'name':'application-keycloak-build'}
+            assert spec['taskRunTemplate']=={'serviceAccountName':'pipeline'}
+            assert spec['timeouts']['pipeline']=='1h0m0s'
+            workspaces={w['name']:w for w in spec['workspaces']}
+            assert workspaces['git-credentials']['secret']['secretName']=='git-credentials'
+            assert workspaces['registry-auth']['secret']['secretName']=='registry-auth'
+            assert workspaces['source']['volumeClaimTemplate']['spec']['resources']['requests']['storage']=='3Gi'
+            assert {p['name']:p['value'] for p in spec['params']}=={'source-revision':revision,'source-commit':'','image-tag':tag}
+            return SimpleNamespace(returncode=1 if fail else 0, stdout='keycloak-build-abc12')
+        with patch('subprocess.run', command):
+            try:
+                runpy.run_path(script, run_name='__main__')
+                return True, created
+            except SystemExit:
+                return False, created
+    assert invoke()[0]
+    assert pathlib.Path(directory+'/result').read_text()=='keycloak-build-abc12'
+    assert invoke('trial-1')[0]
+    for tag in ['candidate-test', '-bad', 'bad tag', 'x'*129]:
+        ok, created=invoke(tag)
+        assert not ok and not created
+    ok, created=invoke(revision='HEAD')
+    assert not ok and not created
+    assert not invoke(fail=True)[0]
+  PYTEST
+  out, err, status = Open3.capture3('python3', '-c', harness, script_path, dir)
+  check(status.success?, "Launcher execution failed: #{out} #{err}")
+end
+
 render('--set', 'keycloakBuild.enabled=false').each do |doc|
   check(index[[doc['kind'], doc['metadata']['name']]] == doc, "Existing resource changed: #{doc['metadata']['name']}")
 end

@@ -161,6 +161,13 @@ Follow the child PipelineRun shown in its `pipeline-run` result for completion.
 There is no mode or commit input, and it performs no GitOps/Argo operations.
 See [chart publishing instructions](../helm-chart-publish/README.md).
 
+Start **application-keycloak-run** in the `devops` console using service account
+`pipeline`. Keep `source-revision=keycloak-custom`; leave `image-tag` empty to use
+the source commit tag, or enter a new image tag. No workspace selection is needed:
+the launcher binds `git-credentials` and `registry-auth` and requests a fresh 3Gi
+workspace. Follow the `keycloak-build-*` child named in its `pipeline-run` result;
+launcher success confirms creation, not build completion.
+
 application-keycloak-build validates existing provider/JDBC inputs, builds a
 candidate image, scans/gates, publishes the final digest and signs it. It does not
 install or deploy Keycloak. Keycloak policy failures are currently advisory through
