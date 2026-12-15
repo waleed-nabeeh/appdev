@@ -51,6 +51,35 @@ or running checks, inspect the PR Policies tab and wait for completion. Resolve
 rejected or broken checks before execution. A notApplicable evaluation is ignored,
 while the applicable approved required reviewer policy remains mandatory.
 
+## First webhook credential installation
+
+The Prepare pod mounts the webhook Secret, so it must exist before that pod starts.
+The chart can now create the Secret during installation. Supply the complete Basic
+header securely once (do not put credentials in Git):
+
+```bash
+cd ~/appdev/mofa-uvp-pipelines
+read -rsp 'Agreed webhook password: ' WEBHOOK_PASSWORD
+echo
+printf 'Basic %s' "$(printf 'azure-devops:%s' "$WEBHOOK_PASSWORD" | base64 | tr -d '\n')" |
+  helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+    -f config/application-build/values.yaml \
+    --set releaseLifecycle.triggers.credentials.create=true \
+    --set-file releaseLifecycle.triggers.credentials.authorization=/dev/stdin
+unset WEBHOOK_PASSWORD
+```
+
+This creates the existing configured name `backend-pr-webhook-auth`; no separate
+`oc create secret` command is required. Later normal Helm upgrades need no credential
+arguments: the chart reads and preserves its installed Secret, including when the
+release flow is disabled. Supply authorization again only for an intentional rotation.
+Helm needs permission to read the named Secret for lookup.
+
+If the Secret already exists outside this Helm release, keep credentials.create=false
+and use the normal Helm command; the chart leaves the external Secret untouched.
+First creation without credentials fails with an actionable message. Credentials are
+not hardcoded or generated with a different password from the agreed one.
+
 ## Automatic webhook setup in Prepare
 
 Current shared values enable `releasePreparation.configureWebhook=true`.

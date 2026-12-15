@@ -1,0 +1,26 @@
+{{- $existing := (lookup "v1" "Secret" .Release.Namespace .Values.releaseLifecycle.triggers.authSecret) | default dict }}
+{{- $annotations := dig "metadata" "annotations" dict $existing }}
+{{- $owned := and (eq (get $annotations "meta.helm.sh/release-name") .Release.Name) (eq (get $annotations "meta.helm.sh/release-namespace") .Release.Namespace) }}
+{{- $create := and .Values.releaseLifecycle.enabled .Values.releaseLifecycle.triggers.enabled .Values.releaseLifecycle.triggers.credentials.create }}
+{{- if and $create $existing (not $owned) }}
+{{- fail "Webhook Secret already exists outside this Helm release; keep releaseLifecycle.triggers.credentials.create=false to reuse it" }}
+{{- end }}
+{{- if or $create $owned }}
+{{- $data := deepCopy (get $existing "data" | default dict) }}
+{{- if .Values.releaseLifecycle.triggers.credentials.authorization }}
+{{- $authorization := trim .Values.releaseLifecycle.triggers.credentials.authorization }}
+{{- if not (regexMatch "^Basic [A-Za-z0-9+/]+=*$" $authorization) }}
+{{- fail "Webhook authorization must be a Basic header supplied through --set-file" }}
+{{- end }}
+{{- $_ := set $data "authorization" ($authorization | b64enc) }}
+{{- end }}
+{{- $_ := required "First webhook Secret creation requires releaseLifecycle.triggers.credentials.authorization via --set-file" (get $data "authorization") }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.releaseLifecycle.triggers.authSecret | quote }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+{{ $data | toYaml | indent 2 }}
+{{- end }}

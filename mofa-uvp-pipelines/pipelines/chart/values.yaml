@@ -276,6 +276,10 @@ releaseLifecycle:
   triggers:
     enabled: false
     authSecret: backend-pr-webhook-auth
+    credentials:
+      create: false
+      # Supply the complete Basic header once through --set-file; live credentials are reused on upgrades.
+      authorization: ""
 
 # Coverity SAST for selected catalog services; enable after pushing the licensed image.
 coverity:
