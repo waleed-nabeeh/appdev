@@ -64,7 +64,10 @@ reviewer policy. Other applicable Required policies must also be approved.
 On failure the worker reports whether applicable Required evaluations are missing,
 the number of returned evaluations, or each unapproved policy ID/status. For queued
 or running checks, inspect the PR Policies tab and wait for completion. Resolve
-rejected or broken checks before execution. A notApplicable evaluation is ignored,
+rejected or broken checks before execution. If policy evaluations are approved but
+reviewer settings fail, the error prints only the policy ID and known count/boolean
+flags, including unset fields. Use those actual values to identify the mismatch;
+do not repeatedly change the Azure UI based only on the generic approval error. A notApplicable evaluation is ignored,
 while the applicable approved required reviewer policy remains mandatory.
 
 ## First webhook credential installation

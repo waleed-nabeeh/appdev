@@ -89,10 +89,29 @@ def validate_approval(pr, config, pr_id, evaluations):
             details.append('policy ' + policy_id + ': ' + (status if status in statuses else 'unknown'))
         raise ValueError('Required Azure policy evaluations are not approved: ' + ', '.join(details) +
                          '. Check this PR Policies tab; queued/running policies must finish, rejected/broken policies must be resolved')
-    require(any(e['configuration'].get('settings', {}).get('minimumApproverCount', 0) >= 1 and
-                e['configuration']['settings'].get('resetOnSourcePush') is True and
-                e['configuration']['settings'].get('creatorVoteCounts') is False for e in blocking),
-            'Require blocking reviewer policy with approval reset on source updates and requester votes disabled')
+    def reviewer_settings_ok(evaluation):
+        settings = evaluation['configuration'].get('settings', {})
+        count = settings.get('minimumApproverCount')
+        return (isinstance(count, int) and not isinstance(count, bool) and count >= 1 and
+                settings.get('resetOnSourcePush') is True and settings.get('creatorVoteCounts') is False)
+    if not any(reviewer_settings_ok(e) for e in blocking):
+        # Report only known boolean/count fields; never dump PRs, identities or server payloads.
+        keys = ('minimumApproverCount', 'creatorVoteCounts', 'resetOnSourcePush',
+                'resetRejectionsOnSourcePush', 'requireVoteOnLastIteration', 'requireVoteOnEachIteration')
+        details = []
+        for evaluation in blocking[:10]:
+            configuration = evaluation['configuration']
+            identity = str(configuration.get('id', ''))
+            identity = identity if re.fullmatch(r'[0-9]{1,20}', identity) else 'unknown'
+            flags = []
+            for key in keys:
+                value = configuration.get('settings', {}).get(key)
+                text = ('unset' if value is None else str(value).lower() if isinstance(value, bool) else
+                        str(value) if isinstance(value, int) and 0 <= value <= 100000 else 'nonstandard')
+                flags.append(key + '=' + text)
+            details.append('policy ' + identity + ' [' + ', '.join(flags) + ']')
+        raise ValueError('Reviewer policy settings mismatch. Expected minimumApproverCount>=1, '
+                         'creatorVoteCounts=false, resetOnSourcePush=true. Azure returned: ' + '; '.join(details))
     return match.group(1)
 
 

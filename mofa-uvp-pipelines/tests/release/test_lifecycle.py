@@ -165,6 +165,21 @@ class LifecycleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             life.validate_approval(self.pr, self.config, 42, bad)
 
+    def test_reviewer_policy_flag_mismatch_reports_only_safe_values(self):
+        for key, value in [('creatorVoteCounts', True), ('resetOnSourcePush', False),
+                           ('minimumApproverCount', 0), ('minimumApproverCount', '1')]:
+            policy = copy.deepcopy(self.policies)
+            policy[0]['configuration']['id'] = 321
+            policy[0]['configuration']['settings'][key] = value
+            policy[0]['configuration']['settings']['unrelatedSensitiveField'] = 'do-not-log'
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'Azure returned: policy 321') as error:
+                life.validate_approval(self.pr, self.config, 42, policy)
+            self.assertNotIn('do-not-log', str(error.exception))
+        policy = copy.deepcopy(self.policies)
+        del policy[0]['configuration']['settings']['creatorVoteCounts']
+        with self.assertRaisesRegex(ValueError, 'creatorVoteCounts=unset'):
+            life.validate_approval(self.pr, self.config, 42, policy)
+
     def test_not_applicable_policy_does_not_block_an_approved_required_reviewer(self):
         unrelated = {'configuration': {'id': 9, 'isBlocking': True, 'isEnabled': True}, 'status': 'notApplicable'}
         self.assertEqual(life.validate_approval(self.pr, self.config, 42, self.policies+[unrelated]), PLAN)
