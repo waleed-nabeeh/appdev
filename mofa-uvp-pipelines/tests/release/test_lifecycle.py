@@ -73,7 +73,7 @@ class LifecycleTest(unittest.TestCase):
     def test_environment_is_approved_and_unmapped_targets_fail_before_writes(self):
         self.assertEqual(self.manifest()['release']['environment'], 'preprod')
         self.assertEqual(life.target_environment(self.config, 'preprod'), 'preprod')
-        for environment in ('prod', 'dr', 'unknown', ''):
+        for environment in ('dr', 'unknown', ''):
             with self.subTest(environment=environment), self.assertRaises(ValueError):
                 life.target_environment(self.config, environment)
         inputs = copy.deepcopy(self.fixture.inputs)

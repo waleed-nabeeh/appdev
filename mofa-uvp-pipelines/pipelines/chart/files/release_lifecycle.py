@@ -1,4 +1,4 @@
-"""Approval-first initial release planning and GitOps-only preprod execution."""
+"""Approval-first preprod execution and production artifact promotion."""
 import copy
 from datetime import datetime, timezone
 import json
@@ -16,8 +16,10 @@ from foundation_versioning import fingerprint, require, files
 
 def target_environment(config, requested):
     require(requested in ('preprod', 'prod', 'dr'), 'Choose target-environment preprod, prod or dr')
-    require(requested == 'preprod',
-            'PROD/DR require promotion of an accepted release; combined promotion is not enabled yet. Use preprod for this test')
+    require(requested != 'dr', 'Combined DR promotion is not enabled yet')
+    if requested == 'prod':
+        require(config.get('promotion', {}).get('enabled') is True, 'Production promotion is not configured')
+        return requested
     require(config.get('environment', 'preprod') == requested,
             'Requested environment differs from the installed release target mapping')
     return requested
@@ -134,13 +136,15 @@ def approved(config, pr_id, api_factory=rp.Azure):
     require(reservation is not None, 'Approved proposal has no immutable candidate reservation')
     manifest = reservation['manifest']
     version = manifest.get('release', {}).get('id', '')
-    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+', version) and
-            manifest['release'].get('workflow') == 'approval-first' and manifest['release'].get('initialBaseline') is True,
+    promotion = manifest['release'].get('workflow') == 'promotion'
+    require((re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}' if promotion else r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+', version)) and
+            manifest['release'].get('workflow') in ('approval-first', 'promotion') and manifest['release'].get('initialBaseline') is True,
             'Use an approval-first initial release plan; artifact-first trial proposals cannot be executed here')
     require(manifest.get('evidence', {}).get('versioningRevision') == config['foundationVersioning']['revision'], 'Versioning branch differs from approved plan')
     require(manifest['release'].get('environment'),
             'Approved manifest has no target environment; create a fresh Prepare PR after the chart update')
     target_environment(config, manifest['release']['environment'])
+    require(manifest['release']['environment'] == ('prod' if promotion else 'preprod'), 'Release workflow differs from target environment')
     path = 'releases/' + version + '/release.yaml'
     with tempfile.TemporaryDirectory(prefix='release-approval-') as directory:
         repo = git.checkout(Path(directory))
@@ -153,7 +157,7 @@ def approved(config, pr_id, api_factory=rp.Azure):
                 'Merged manifest differs from the approved source or immutable reservation')
     inputs = {'release': manifest['release'], 'changes': manifest['changes']}
     selected = rc.validate_selection(config, inputs)
-    for scope in ('backend', 'frontend'):
+    for scope in (() if promotion else ('backend', 'frontend')):
         rows = [c for c in manifest['changes'] if c.get('scope') == scope]
         settings = config['applications'][scope]
         require(all(c.get('configuration') == settings['gitops'] and c.get('buildEnvironment') == settings['env'] and
@@ -203,9 +207,9 @@ def foundation_preflight(config, manifest):
     return rows
 
 
-def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.Azure):
-    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*', version),
-            'Enter the prepared release version X.Y.Z-rc.N')
+def version_approval(config, version, api_factory=rp.Azure):
+    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(?:rc\.[1-9][0-9]*|[0-9]{4}-[0-9]{2}-[0-9]{2})', version),
+            'Enter the prepared RC or production release version')
     require(config['revision'] == 'ocp', 'Release execution reads only ocp')
     git = rp.transport(config['repository'], config['revision'])
     path = 'releases/' + version + '/release.yaml'
@@ -213,7 +217,7 @@ def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.A
         repo = git.checkout(Path(directory))
         manifest = rp.read_yaml(rp.safe_path(repo, path), label='Merged release manifest')
     require(manifest.get('release', {}).get('id') == version and
-            manifest['release'].get('workflow') == 'approval-first', 'Release is not an approval-first plan')
+            manifest['release'].get('workflow') in ('approval-first', 'promotion'), 'Release is not an approval-first plan')
     request = manifest.get('preparation', {}).get('runId', '')
     require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', request), 'Invalid release preparation identity')
     api = api_factory(git, config.get('apiVersion', '6.0'))
@@ -223,7 +227,12 @@ def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.A
         'searchCriteria.targetRefName': 'refs/heads/ocp', '$top': 2}).get('value', [])
     require(len(rows) == 1 and re.fullmatch(r'[1-9][0-9]{0,9}', str(rows[0].get('pullRequestId', ''))),
             'Exactly one completed release approval PR is required')
-    return execute(config, str(rows[0]['pullRequestId']), run_id, run_name, cluster, api_factory,
+    return str(rows[0]['pullRequestId']), manifest
+
+
+def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.Azure):
+    pr_id, manifest = version_approval(config, version, api_factory)
+    return execute(config, pr_id, run_id, run_name, cluster, api_factory,
                    expected_version=version, expected_hash=fingerprint(manifest))
 
 
@@ -236,6 +245,9 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
     require(expected_version is None or (version == expected_version and fingerprint(manifest) == expected_hash),
             'Release on ocp differs from its approved manifest')
     environment = target_environment(config, manifest['release']['environment'])
+    if manifest['release'].get('workflow') == 'promotion':
+        import release_promotion
+        return release_promotion.execute(config, manifest, selected, evidence, store, run_id, run_name, cluster)
     key = 'executions/' + version + '/' + environment + '.yaml'
     previous = store.read(key)
     if previous:
@@ -285,7 +297,15 @@ def main():
         environment = target_environment(config, os.environ.get('TARGET_ENVIRONMENT', config.get('environment', 'preprod')))
         config = {**config, 'environment': environment}
         print('Preparing release for environment: ' + environment, flush=True)
-        result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
+        if environment == 'prod':
+            import release_promotion
+            source_version = os.environ.get('SOURCE_RELEASE_VERSION', '')
+            require(not os.environ.get('BASE_VERSION') or os.environ['BASE_VERSION'] == source_version.split('-rc.')[0],
+                    'For PROD, leave base-version empty or match the source RC base version')
+            result = release_promotion.prepare(config, os.environ.get('SOURCE_RELEASE_VERSION', ''), os.environ['RUN_ID'])
+        else:
+            require(not os.environ.get('SOURCE_RELEASE_VERSION'), 'source-release-version is only used for PROD promotion')
+            result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
         for name, value in result.items():
             (Path('/tekton/results') / name).write_text(value)
     else:

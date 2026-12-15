@@ -101,6 +101,10 @@ if (require.main === module) {
       const rows = fs.readFileSync('/work/resolved.tsv', 'utf8').trim().split('\n').map(row => row.split('\t'));
       const digests = rows.map(row => row[3]).join(',');
       check(resolvedRows(entries, digests) === rows.map(row => row.join('\t')).join('\n') + '\n', 'Resolved artifacts differ from approved image selection');
+      if (process.env.APPROVED_IMAGES || process.env.APPROVED_DIGESTS) {
+        check(process.env.APPROVED_IMAGES === process.env.IMAGES && process.env.APPROVED_DIGESTS === digests,
+          'Resolved images differ from the approved release artifacts');
+      }
       fs.writeFileSync('/tekton/results/digests', digests);
     }
   } else {

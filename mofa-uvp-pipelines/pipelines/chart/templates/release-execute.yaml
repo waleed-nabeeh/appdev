@@ -5,7 +5,7 @@ spec:
   params:
     - name: {{ $input }}
       type: string
-      description: {{ if .byVersion }}Prepared release version X.Y.Z-rc.N; the merged approval PR is verified automatically.{{ else }}Merged release approval PR number; exact manifest and source commits are resolved automatically.{{ end }}
+      description: {{ if .byVersion }}Prepared RC or production version X.Y.Z-YYYY-MM-DD; the merged approval PR is verified automatically.{{ else }}Merged release approval PR number; exact manifest and source commits are resolved automatically.{{ end }}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
@@ -30,8 +30,8 @@ spec:
               #!/usr/bin/env python3
               import json, os, pathlib, re, subprocess
               version = os.environ['RELEASE_INPUT']
-              if not re.fullmatch(r'{{ if .byVersion }}(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*{{ else }}[1-9][0-9]{0,9}{{ end }}', version):
-                  raise SystemExit('Enter {{ if .byVersion }}the prepared release version X.Y.Z-rc.N{{ else }}the merged release approval PR number{{ end }}')
+              if not re.fullmatch(r'{{ if .byVersion }}(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(?:rc\.[1-9][0-9]*|[0-9]{4}-[0-9]{2}-[0-9]{2}){{ else }}[1-9][0-9]{0,9}{{ end }}', version):
+                  raise SystemExit('Enter {{ if .byVersion }}the prepared RC or production release version{{ else }}the merged release approval PR number{{ end }}')
               uid = os.environ['RUN_ID']
               if not re.fullmatch(r'[0-9a-f-]{36}', uid):
                   raise SystemExit('Invalid launcher UID')
@@ -87,7 +87,7 @@ kind: Pipeline
 metadata:
   name: application-release-run-workflow
 spec:
-  description: Verify the merged release PR, build applications from approved release revisions, run pinned 3scale CI and record preprod GitOps outcome. No Argo sync or production writes.
+  description: Verify the merged release PR, build applications from approved release revisions, run pinned 3scale CI and record preprod GitOps outcome. PROD uses approved promotion with no rebuilding; Argo sync stays disabled.
   params:
     - {name: pr-id, type: string, default: ""}
     - {name: release-version, type: string, default: ""}

@@ -18,6 +18,8 @@ data:
 {{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
   release_lifecycle.py: |
 {{ .Files.Get "files/release_lifecycle.py" | indent 4 }}
+  release_promotion.py: |
+{{ .Files.Get "files/release_promotion.py" | indent 4 }}
   release_candidate.py: |
 {{ .Files.Get "files/release_candidate.py" | indent 4 }}
   release-inputs.yaml: |
@@ -80,6 +82,19 @@ data:
           branch: {{ $settings.dispatch.gitops.revision | quote }}
           file: {{ $settings.dispatch.gitops.valuesFile | quote }}
 {{- end }}
+    promotion:
+      enabled: {{ .Values.applicationPromotion.enabled }}
+      applications:
+{{- range $scope := list "backend" "frontend" }}
+{{- $settings := index $.Values.applicationPromotion $scope }}
+        {{ $scope }}:
+          repository: {{ $.Values.applicationPromotion.gitops.repository | quote }}
+          branch: {{ default $.Values.applicationPromotion.gitops.revision (index (default dict $.Values.applicationPromotion.gitops.targetRevisions) "prod") | quote }}
+          file: {{ $settings.prodFile | quote }}
+          sourceRevision: {{ default $.Values.applicationPromotion.gitops.revision $.Values.applicationPromotion.gitops.sourceRevision | quote }}
+          sourceFile: {{ $settings.sourceFile | quote }}
+          applicationPrefix: {{ range $.Values.applicationPromotion.targets }}{{ if eq .name "prod" }}{{ .applicationPrefix | quote }}{{ end }}{{ end }}
+{{- end }}
     threeScale:
       sourceRepository: {{ .Values.threeScaleCi.sourceRepository | quote }}
       sourceRevision: {{ .Values.threeScaleCi.sourceRevision | quote }}
@@ -140,14 +155,19 @@ spec:
 {{ include "release.candidateEntrySpec" . }}
 {{- else }}
 spec:
-  description: Prepare an initial release manifest and approval PR in UnifiedVisa-Releases/ocp. With releaseLifecycle enabled, plan all selected BE/FE/Foundation components without building or deploying.
+  description: Prepare a preprod release plan or promotion of a completed RC to production through an approval PR in UnifiedVisa-Releases/ocp. No builds or deployment occur during preparation.
   params:
     - name: target-environment
       type: string
       default: {{ .Values.releasePreparation.environment | quote }}
-      description: Target captured before approval. Currently preprod is executable; PROD/DR require the promotion flow.
+      description: preprod prepares builds; prod proposes promotion of a completed preprod release. Argo sync stays disabled.
+    - name: source-release-version
+      type: string
+      default: ""
+      description: For prod only, the completed preprod product RC X.Y.Z-rc.N.
     - name: base-version
       type: string
+      default: ""
       description: Agreed product X.Y.Z; the pipeline reserves the next X.Y.Z-rc.N in versioning. No manual source SHA.
   results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
@@ -159,10 +179,12 @@ spec:
       params:
         - {name: base-version, value: $(params.base-version)}
         - {name: target-environment, value: $(params.target-environment)}
+        - {name: source-release-version, value: $(params.source-release-version)}
       taskSpec:
         params:
           - {name: base-version, type: string}
           - {name: target-environment, type: string}
+          - {name: source-release-version, type: string}
         results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
           - name: {{ $name }}
@@ -181,6 +203,7 @@ spec:
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: BASE_VERSION, value: $(params.base-version)}
               - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
+              - {name: SOURCE_RELEASE_VERSION, value: $(params.source-release-version)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RESULTS_DIRECTORY, value: /tekton/results}
               - {name: RELEASE_STAGE, value: plan}

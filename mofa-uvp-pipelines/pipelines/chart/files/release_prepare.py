@@ -21,6 +21,12 @@ class ReleaseCatalog(Catalog):
         return self.read('requests/' + run_id + '.yaml')
 
     def reserve(self, run_id, base_version, manifest):
+        if manifest.get('release', {}).get('workflow') == 'promotion':
+            version = manifest['release']['id']
+            require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}', version), 'Invalid production release version')
+            record = {'runId': run_id, 'requestHash': fingerprint(manifest), 'manifest': manifest}
+            self.write({'requests/' + run_id + '.yaml': record, 'promotions/' + version + '.yaml': record})
+            return record
         for _ in range(10):
             with tempfile.TemporaryDirectory(prefix='release-reserve-') as directory:
                 repo = self.checkout(Path(directory))

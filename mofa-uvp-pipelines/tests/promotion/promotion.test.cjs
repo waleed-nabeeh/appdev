@@ -152,6 +152,11 @@ for (const scope of ['backend', 'frontend']) {
   artifactFiles['/work/resolved.tsv'] = artifactFiles['/work/images.tsv'].trim().split('\n').map(row => row + '\tsha256:' + 'c'.repeat(64)).join('\n') + '\n';
   execute(artifactFiles, {ACTION: 'emit-digests', IMAGES: images});
   const digestResult = artifactFiles['/tekton/results/digests'];
+  execute(artifactFiles, {ACTION: 'emit-digests', IMAGES: images, APPROVED_IMAGES: images, APPROVED_DIGESTS: digestResult});
+  reject(() => execute(artifactFiles, {ACTION: 'emit-digests', IMAGES: images,
+    APPROVED_IMAGES: images + '-changed', APPROVED_DIGESTS: digestResult}));
+  reject(() => execute(artifactFiles, {ACTION: 'emit-digests', IMAGES: images,
+    APPROVED_IMAGES: images, APPROVED_DIGESTS: 'sha256:' + 'f'.repeat(64)}));
   const verifierFiles = {'/config/promotion.json': JSON.stringify(config)};
   execute(verifierFiles, {ACTION: 'prepare-verification', IMAGES: images, DIGESTS: digestResult});
   check(verifierFiles['/work/resolved.tsv'] === artifactFiles['/work/resolved.tsv'], 'Verifier must receive exactly the approved lookup artifacts');

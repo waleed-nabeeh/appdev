@@ -36,13 +36,40 @@ approved environment; the webhook cannot choose or change the destination. Its
 execution record also includes environment. Current preprod source/GitOps mappings
 and disabled Argo synchronization remain unchanged.
 
-PROD/DR inputs are rejected before planning or execution while combined promotion
-is unfinished. A target flag must not turn a preprod build into production delivery.
-For the upcoming PROD trial, the agreed 3scale mapping will reuse
-`3scale-gitops/ocp-preprod`, `envs/preprod` and the approved chart. That is reuse of
-the current Foundation baseline, not a separate production 3scale deployment.
-Actual combined promotion of accepted artifacts and PROD/DR execution remain
-outstanding. Use target-environment=preprod for the current test.
+PROD promotion uses the same Prepare and merge-triggered worker:
+
+1. Wait for the preprod release worker to finish successfully and retain its product RC.
+2. Start **application-release-prepare** with:
+   - `target-environment`: `prod`
+   - `source-release-version`: the completed product RC, for example `1.0.0-rc.7`
+   - `base-version`: leave empty (or the same base as that RC).
+3. Prepare reads the exact completed preprod execution, checks its original merged
+   approval, and proposes `releases/X.Y.Z-YYYY-MM-DD/release.yaml` in a new PR to ocp.
+   The UTC date is allocated at preparation. One immutable production proposal per
+   product base/date is supported; retry the same PipelineRun rather than creating duplicates.
+4. Review the artifact references and production targets, independently approve and merge.
+   The existing webhook starts the same release worker. No extra Azure hook is required.
+5. The worker calls existing backend/frontend promotion pipelines with pinned preprod
+   GitOps commits, service tags and digests. Resolved artifacts must match before
+   signature verification and GitOps writes. No image rebuild or version allocation occurs.
+6. Review `releases/executions/X.Y.Z-YYYY-MM-DD/prod.yaml` in versioning/master.
+   Manual recovery uses application-release-run with that dated production version.
+
+Configured application destination: `argocd/production`,
+`production/apps/backend.yaml` and `production/apps/frontend.yaml`, `prod-` keys.
+Target entries must have `autoSync: false`; confirm the live Argo applications also
+have automatic sync disabled before merging a production proposal. Pipeline sync=false
+alone does not prevent an independently configured Argo controller from reconciling Git.
+Only selected image references are changed; environment-specific settings are preserved.
+Existing promotion concurrency/source-change guards remain active and can reject a source
+file which moved after its approved revision. Inspect that failure rather than rebuilding.
+
+For this PROD trial, the agreed 3scale mapping reuses `3scale-gitops/ocp-preprod`,
+`envs/preprod` and the exact approved chart. Its baseline is checked and recorded as
+`approved-baseline-reused`; no separate production 3scale configuration is written.
+Argo sync is disabled. Completion means GitOps updated, not deployed/healthy. Source
+production tags, deployment health acceptance and combined DR promotion remain separate
+completion items; this GitOps-only test does not mark those activities complete.
 
 ## Required Azure branch policy
 
@@ -147,7 +174,7 @@ with the webhook. No automatic branch deletion is performed.
 
 Argo synchronization remains disabled. Success means GitOps updated and evidence
 recorded, not deployed/healthy. Unit testing remains disabled by request. This is
-still the initial normal-release trial; PROD/DR, hotfix and Foundation deployment
+still the initial normal-release trial; combined DR, hotfix and full Foundation deployment
 acceptance remain separate work.
 
 The sections below describe retained older modes, not the current shared settings.
@@ -420,16 +447,16 @@ adds those existing files and preserves manual sync. Review current live Applica
 ownership, then commit that owner-file correction in argocd/pre-production. Helm does
 not apply it. No root or live Application is modified by these release pipelines.
 
-The new flow does **not** write production/DR, synchronize Argo or assert deployment
-health. Existing manual BE/FE promotion pipelines remain unchanged; they are not yet
-automatically bound to this new approved execution record. Full production orchestration
-still needs the confirmed 3scale PROD mapping, validated preprod health and a separate
-production approval. SAST licensing must also be resolved. Do not call the current
-GitOps-only trial a completed production release cycle.
+The release worker now binds the existing BE/FE promotion pipelines to a separately
+approved PROD manifest and the exact completed preprod execution evidence. Argo sync
+remains disabled. The agreed 3scale target currently reuses the preprod baseline;
+a distinct PROD mapping, deployment health acceptance, production source tags and
+combined DR promotion remain completion items. GitOps-only success does not establish
+application deployment health.
 
 ## Existing artifact-first trial
 
-application-release-candidate remains available as previously agreed: select work,
+The disabled application-release-candidate implementation retains its earlier flow: select work,
 start BE/FE/3scale together, then propose one combined PR after existing GitOps updates.
 Its manifests are marked by their existing format and are rejected by the new approval-first
 executor. Use application-release-prepare followed by application-release-execute for the

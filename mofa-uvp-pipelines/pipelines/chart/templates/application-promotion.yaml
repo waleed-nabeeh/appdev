@@ -46,6 +46,10 @@ spec:
 {{- if $git }}
     - {name: target-environment, type: string, default: prod, description: "prod or dr; only the selected environment is updated"}
 {{- end }}
+{{- if eq $phase "get-approved-artifacts" }}
+    - {name: approved-images, type: string, default: ""}
+    - {name: approved-digests, type: string, default: ""}
+{{- end }}
 {{- if eq $phase "read-release-manifest" }}
     - {name: services, type: string, default: {{ join "," $names | quote }}}
     - {name: gitops-commit, type: string, default: ""}
@@ -153,7 +157,10 @@ spec:
 {{ $root.Files.Get "files/promotion-resolve.sh" | indent 8 }}
     - name: emit-digests
       image: {{ $root.Values.images.nodejs24 | quote }}
-      env: [{name: ACTION, value: emit-digests}]
+      env:
+        - {name: ACTION, value: emit-digests}
+        - {name: APPROVED_IMAGES, value: $(params.approved-images)}
+        - {name: APPROVED_DIGESTS, value: $(params.approved-digests)}
       command: [node]
       args: [/config/application-promotion.js]
 {{- else if eq $phase "verify-image" }}
@@ -218,6 +225,9 @@ metadata:
 spec:
   description: Verify existing preproduction images, update selected images in existing PROD or DR values, then optionally sync Argo CD and wait for health.
   params:
+    - {name: gitops-commit, type: string, default: "", description: Optional exact preprod GitOps revision from approved release evidence.}
+    - {name: approved-images, type: string, default: "", description: Optional exact manifest service=tag list.}
+    - {name: approved-digests, type: string, default: "", description: Optional exact manifest digest list in service order.}
     - {name: sync-argocd, type: string, default: {{ $root.Values.applicationPromotion.argo.syncEnabled | toString | quote }}, description: "true deploys through Argo; false updates GitOps only and needs no Argo inputs"}
     - {name: target-environment, type: string, default: prod, description: "prod by default; select dr explicitly for a manual DR promotion"}
     - {name: services, type: string, default: {{ join "," $names | quote }}, description: "Comma-separated service names or all"}
@@ -243,11 +253,13 @@ spec:
       params:
         - {name: target-environment, value: $(params.target-environment)}
         - {name: services, value: $(params.services)}
-        - {name: gitops-commit, value: ""}
+        - {name: gitops-commit, value: $(params.gitops-commit)}
     - name: get-approved-artifacts
       runAfter: [read-release-manifest]
       taskRef: {name: {{ $scope }}-promotion-get-approved-artifacts}
       params:
+        - {name: approved-images, value: $(params.approved-images)}
+        - {name: approved-digests, value: $(params.approved-digests)}
         - {name: images, value: $(tasks.read-release-manifest.results.images)}
     - name: verify-image
       runAfter: [get-approved-artifacts]
