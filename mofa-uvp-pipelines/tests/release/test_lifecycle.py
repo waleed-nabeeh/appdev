@@ -239,12 +239,32 @@ class LifecycleTest(unittest.TestCase):
             self.assertEqual(record['status'],'gitops-updated')
             self.assertEqual(record['deploymentHealth'],'not-checked-argo-disabled')
             self.assertEqual(len(record['changes']),3)
+            foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
+            self.assertIn('build', foundation)
+            self.assertTrue(foundation['build']['runName'].startswith('release-foundation-'))
+            child = next(r for r in cluster.objects.values() if r.get('spec',{}).get('pipelineRef',{}).get('name')=='application-3scale-ci')
+            params = {p['name']:p['value'] for p in child['spec']['params']}
+            approved = next(c for c in self.manifest()['changes'] if c['type']=='application-foundation')
+            self.assertEqual(params['source-commit'], approved['source']['commit'])
+            self.assertEqual(params['source-revision'], approved['source']['branch'])
+            import json
+            self.assertEqual(json.loads(params['approved-foundation']), approved)
             self.assertTrue(any(c.get('imageDigest') for c in record['changes']))
             self.assertEqual(life.execute(self.config,42,EXEC,'executor',cluster,self.API,expected_merge=self.merge_commit),record)
         self.assertEqual(self.calls[0][1],'/pullrequests')
         self.assertEqual(self.calls[1][1],'/pullrequests/42')
         self.assertEqual(self.calls[2][1],'/evaluations')
         self.assertTrue(self.refs)
+
+    def test_unapproved_foundation_outputs_cannot_complete_release(self):
+        self.fixture.record_applications()
+        wrong = {**self.fixture.foundation, 'chart-digest': 'sha256:'+'b'*64}
+        cluster = candidate_tests.Cluster(self.fixture.saved, wrong)
+        with patch.object(life, 'foundation_preflight', side_effect=lambda config,m: [c for c in m['changes'] if c['type']=='application-foundation']):
+            with self.assertRaisesRegex(ValueError, '3scale child results differ'):
+                life.execute_version(self.config,'2.0.0-rc.1',EXEC,'executor',cluster,self.API)
+        store = self.f.local_catalog({**self.config['foundationVersioning'],'directory':'releases'}, self.f.original_release_class)
+        self.assertIsNone(store.read('executions/2.0.0-rc.1/preprod.yaml'))
 
     def test_foundation_reuses_approved_chart_and_rejects_digest_or_gitops_changes(self):
         import subprocess

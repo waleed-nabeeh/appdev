@@ -97,6 +97,109 @@ class FlowTest(unittest.TestCase):
     def prepare(self, mode="publish", first=False):
         self.flow.prepare(mode, first)
 
+    def approved_input(self):
+        import hashlib
+        self.config['sourceRepository'] = 'https://git.example.invalid/3scale-source'
+        self.config['argocd']['enabled'] = False
+        for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml'):
+            ci.save(self.remote / 'envs/preprod' / name, {'generated': name})
+        self.commit_remote()
+        return {'type':'application-foundation', 'component':'3scale', 'chart':'threescale-crs',
+                'registry':self.config['registry'], 'chartVersion':'1.2.1', 'chartDigest':'sha256:'+'a'*64,
+                'source':{'repository':self.config['sourceRepository'], 'branch':'dev',
+                          'commit':self.git(self.source, 'rev-parse', 'HEAD')},
+                'configuration':{'repository':self.config['gitopsRepository'], 'branch':'preprod',
+                     'directory':'envs/preprod', 'commit':self.git(self.remote, 'rev-parse','HEAD'),
+                     'files':{name:hashlib.sha256((self.remote/'envs/preprod'/name).read_bytes()).hexdigest()
+                              for name in ('values.yaml','openapi.yaml','vault-inventory.yaml')}}}
+
+    def test_approved_replay_checks_source_baseline_and_generated_files(self):
+        approved = self.approved_input()
+        with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):
+            self.prepare()
+        self.assertEqual(self.flow.state['approvedFoundation'], approved)
+        self.assertEqual(self.git(self.remote,'rev-parse','HEAD'), approved['configuration']['commit'])
+        self.assertIn(['python3','values/tests/run_tests.py'], self.calls)
+
+    def test_approved_replay_rejects_wrong_source_or_chart_before_build(self):
+        import copy
+        approved = self.approved_input()
+        variants = []
+        wrong = copy.deepcopy(approved); wrong['source']['commit'] = '0'*40; variants.append(wrong)
+        wrong = copy.deepcopy(approved); wrong['chartVersion'] = '9.9.9'; variants.append(wrong)
+        wrong = copy.deepcopy(approved); wrong['configuration']['commit'] = '0'*40; variants.append(wrong)
+        for wrong in variants:
+            if self.flow.gitops.exists():
+                shutil.rmtree(self.flow.gitops)
+            with self.subTest(wrong=wrong), patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(wrong)}):
+                with self.assertRaises(ValueError):
+                    self.prepare()
+        self.assertFalse(any(c[:2]==['helm','push'] for c in self.calls))
+        self.assertNotIn(['python3','values/tests/run_tests.py'], self.calls)
+
+    def test_approved_replay_rejects_generated_changes_before_publication(self):
+        approved = self.approved_input()
+        def changed(args, **kwargs):
+            result = self.command(args, **kwargs)
+            if args[:2] == ['python3','values/tools/build.py']:
+                ci.save(self.flow.out/'values.yaml', {'unapproved':True})
+            return result
+        self.runner.side_effect = changed
+        with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):
+            with self.assertRaisesRegex(ValueError, 'configuration differs'):
+                self.prepare()
+        self.assertFalse(any(c[:2]==['helm','push'] for c in self.calls))
+        self.assertEqual(self.git(self.remote,'rev-parse','HEAD'), approved['configuration']['commit'])
+
+    def test_approved_replay_never_publishes_missing_chart(self):
+        approved = self.approved_input()
+        self.flow.state = {'mode':'publish','chartVersion':'1.2.1','approvedFoundation':approved}
+        original = subprocess.run
+        def pull(args, **kwargs):
+            if args[:2] == ['helm','pull']:
+                return subprocess.CompletedProcess(args,1,'','404 not found')
+            return original(args, **kwargs)
+        with patch.object(subprocess,'run',side_effect=pull):
+            with self.assertRaisesRegex(ValueError, 'cannot publish a replacement'):
+                self.flow.publish()
+        self.assertFalse(any(c[:2]==['helm','push'] for c in self.calls))
+
+    def test_approved_publish_reuses_only_the_matching_digest(self):
+        approved = self.approved_input()
+        original = subprocess.run
+        for digest in ('sha256:'+'b'*64, approved['chartDigest']):
+            for folder in ('threescale-package','existing-chart'):
+                shutil.rmtree(self.work/folder, ignore_errors=True)
+            self.flow.state = {'mode':'publish','chartVersion':'1.2.1','approvedFoundation':approved}
+            def pull(args, **kwargs):
+                if args[:2] == ['helm','pull']:
+                    shutil.copy2(self.work/'threescale-package/threescale-crs-1.2.1.tgz', self.work/'existing-chart')
+                    return subprocess.CompletedProcess(args,0,'Digest: '+digest,'')
+                return original(args, **kwargs)
+            with self.subTest(digest=digest), patch.object(subprocess,'run',side_effect=pull):
+                if digest == approved['chartDigest']:
+                    self.flow.publish()
+                    self.assertEqual(self.flow.state['chartDigest'], digest)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'digest differs'):
+                        self.flow.publish()
+        self.assertFalse(any(c[:2]==['helm','push'] for c in self.calls))
+
+    def test_approved_update_is_idempotent_and_cannot_change_remote_files(self):
+        approved = self.approved_input()
+        with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):
+            self.prepare()
+        self.flow.catalog_enabled = lambda: True
+        self.flow.state.update(chartDigest=approved['chartDigest'], versioningPublicationCommit='f'*40,
+                              baselineArtifact={'version':approved['chartVersion'],'digest':approved['chartDigest']},
+                              baselineSourceCommit=approved['source']['commit'])
+        self.flow.update()
+        self.assertEqual(self.flow.state['gitopsCommit'], approved['configuration']['commit'])
+        ci.save(self.flow.out/'values.yaml', {'unapproved':True})
+        with self.assertRaisesRegex(ValueError, 'would alter the approved'):
+            self.flow.update()
+        self.assertEqual(self.git(self.remote,'rev-parse','HEAD'), approved['configuration']['commit'])
+
     def test_validation_does_not_write_and_runs_both_suites_and_baseline(self):
         before = self.git(self.remote, "rev-parse", "HEAD")
         self.prepare("validate")

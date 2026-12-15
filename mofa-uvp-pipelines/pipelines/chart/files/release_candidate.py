@@ -111,6 +111,8 @@ def child_spec(config, saved, scope, run_id, namespace):
         pipeline = 'application-3scale-ci'
         params = {'environment': config['environment'], 'source-revision': source['branch'], 'source-commit': source['commit'],
                   'mode': 'publish', 'sync-argocd': 'false', 'first-deployment': 'false'}
+        if saved.get('approvedFoundation'):
+            params['approved-foundation'] = json.dumps(saved['approvedFoundation'], sort_keys=True)
         workspaces = [{'name': 'source', 'volumeClaimTemplate': {'spec': {'accessModes': ['ReadWriteOnce'],
                       'resources': {'requests': {'storage': config['foundationWorkspaceSize']}}}}},
                       {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
@@ -178,12 +180,17 @@ def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monot
             run = cluster.get('pipelinerun', child['metadata']['name'])
             require(run is not None, 'A selected child PipelineRun disappeared')
             verify_child(run, child)
-            require(outcome(run) != 'False', 'Selected ' + scope + ' run failed: ' + child['metadata']['name'] + '; no approval PR created')
+            require(outcome(run) != 'False', 'Selected ' + scope + ' run failed: ' + child['metadata']['name'] + '; release orchestration stopped')
             if outcome(run) != 'True':
                 continue
             if scope == 'foundation':
                 values = results(run)
                 require(values.get('source-commit') == saved['sources'][scope]['commit'], 'Foundation source result differs from captured source')
+                approved = saved.get('approvedFoundation')
+                if approved:
+                    require((values.get('chart-version'), values.get('chart-digest'), values.get('gitops-commit')) ==
+                            (approved['chartVersion'], approved['chartDigest'], approved['configuration']['commit']),
+                            '3scale child results differ from the approved chart/configuration')
                 completed[scope] = {'runName': run['metadata']['name'], 'runId': run['metadata']['uid'],
                     **{key: values[name] for key, name in (('sourceCommit', 'source-commit'), ('gitopsCommit', 'gitops-commit'),
                       ('chartVersion', 'chart-version'), ('chartDigest', 'chart-digest'))}}
@@ -192,7 +199,7 @@ def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monot
                 require(isinstance(child_name, str) and re.fullmatch(r'[a-z0-9-]+', child_name), 'Launcher omitted its actual build run')
                 fanout = cluster.get('pipelinerun', child_name)
                 verify_fanout(cluster, run, fanout, saved['sources'][scope]['commit'])
-                require(outcome(fanout) != 'False', 'Actual ' + scope + ' build failed: ' + child_name + '; no approval PR created')
+                require(outcome(fanout) != 'False', 'Actual ' + scope + ' build failed: ' + child_name + '; release orchestration stopped')
                 if outcome(fanout) == 'True':
                     completed[scope] = {'runName': child_name, 'runId': fanout['metadata']['uid']}
             if scope in completed:

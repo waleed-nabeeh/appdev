@@ -20,9 +20,9 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
    approval/policies, and checks its merge commit against the event before writes.
    Missing, edited, unapproved or mismatched plans fail before execution.
 5. BE/FE build from the approved source commits on their release branches using
-   existing checks/signing/GitOps updates. 3scale reuses and verifies the approved
-   published chart and existing configuration; it does not rebuild or newly deploy
-   Foundation. Keep that baseline unchanged during this test.
+   existing checks/signing/GitOps updates. 3scale CI runs from the approved source commit, runs its validation/build scripts,
+   and verifies the generated configuration against the approved file hashes. It reuses
+   the exact published chart digest and staged configuration. Argo sync stays disabled.
 6. Read worker results `release-version` and `execution-record`. Execution is
    recorded in versioning/master at `releases/executions/<RC>/preprod.yaml`.
    The approved release.yaml in ocp remains unchanged. Successful executions are
@@ -349,8 +349,9 @@ from the customer bastion. Preserve existing README/work in that repository.
 Foundation prerequisite: publish/validate the selected 3scale chart/configuration using
 its existing pipeline first. Its component metadata remains in versioning. For this
 trial, configuration is already staged on the isolated ocp-preprod branch before the
-release plan. Execution checks and reuses that exact staged revision/chart; it does not
-rebuild/repackage Foundation. Keep that branch unwatched by live automated Argo apps.
+release plan. Execution runs pinned 3scale CI and reuses that exact staged revision/chart.
+Generated configuration must match the approved hashes; missing or mismatched approved
+charts fail without publishing a replacement. Keep that branch unwatched by live automated Argo apps.
 A changed Foundation source/configuration requires refreshing its publication and plan.
 
 ## 3. Prepare the one manifest
@@ -370,12 +371,11 @@ The Release repository owns this single combined approval manifest. Versioning o
 component artifact/configuration records, reservations and execution evidence. The
 immutable reserved manifest copy is retry/audit state, not a second editable authority.
 
-## 4. Review/merge, then execute by PR number
+## 4. Review/merge, then execute
 
-Review and merge the proposal using the configured approval policies. Start
-**application-release-execute** with only **pr-id**, for example 1234.
-Follow its pipeline-run result to **application-release-execute-workflow**; launcher
-success only means that worker exists. It has a five-hour timeout automatically.
+Review and merge the proposal using the configured approval policies. The Azure webhook
+starts the release worker automatically. For recovery, use **application-release-run**
+with the product release version; it independently verifies the merged approval.
 
 The worker:
 
@@ -385,16 +385,19 @@ The worker:
 2. Compares the merged manifest bytes with the approved source and its immutable
    reservation. Rejects artifact-first trial manifests or changed source/build/GitOps mappings.
 3. Verifies that staged Foundation configuration and its published chart digest remain
-   exactly approved. No 3scale chart rebuild, live Application patch or Argo sync occurs.
+   exactly approved. Argo sync remains disabled.
 4. Creates/reuses BE/FE release branches at approved source SHAs. Existing branches
    pointing elsewhere fail; no force push or rebuilding branch HEAD is allowed.
-5. Starts selected BE/FE build entries together using those branches and captured SHAs.
+5. Starts selected BE/FE entries and pinned 3scale CI together after approval.
+   3scale rejects source, chart digest or configuration changes against the approved plan.
    Waits for their actual fanouts, not just launcher success. Existing tests/scans/signing
    and scoped pre-production GitOps updates run with their current configured policies.
 6. Validates exact completed run-level versioning records, checks Foundation again, and
    writes **releases/executions/<product-RC>/preprod.yaml** in uvisa-versioning/master.
    This includes actual image tags/digests, GitOps commits, approved manifest hash/revision
-   and worker identity. The approved manifest is never edited after the build.
+   and worker identity, including the actual 3scale child run. The approved manifest is
+   never edited after the build. Previously completed releases without 3scale execution
+   evidence require a fresh Prepare.
 
 Final worker results are release-version and execution-record. gitops-updated with
 health not checked is intentionally different from deployed/healthy. Database work must

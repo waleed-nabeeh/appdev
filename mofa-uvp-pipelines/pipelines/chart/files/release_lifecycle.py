@@ -240,26 +240,39 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
     previous = store.read(key)
     if previous:
         require(previous['approval'] == evidence, 'Prior execution belongs to another approved manifest')
+        require(not selected['foundation'] or any(c.get('type') == 'application-foundation' and
+                c.get('component') == '3scale' and c.get('build', {}).get('runName') and
+                c.get('build', {}).get('runId') for c in previous.get('changes', [])),
+                'Completed release predates approved 3scale execution; prepare a new release')
         return previous
     # One owner per approved candidate prevents concurrent rebuild/redeployment.
     store.write({'claims/' + version + '/' + environment + '.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
     foundation = foundation_preflight(config, manifest)
     saved = {'inputsCommit': manifest['inputs']['commit'], 'inputsHash': manifest['inputs']['sha256'],
-             'selected': {**selected, 'foundation': []}, 'sources': {}}
+             'selected': selected, 'sources': {}}
     for scope in ('backend', 'frontend'):
         rows = [c for c in manifest['changes'] if c.get('scope') == scope]
         if rows:
             saved['sources'][scope] = release_branch(config['applications'][scope], rows[0]['source'], version, api_factory)
-    # Selected application scopes launch together, strictly after the merged approval check.
+    if foundation:
+        require(len(foundation) == 1, 'Release must contain one approved 3scale entry')
+        saved['sources']['foundation'] = copy.deepcopy(foundation[0]['source'])
+        saved['approvedFoundation'] = copy.deepcopy(foundation[0])
+    # All selected scopes launch only after approval and Foundation preflight.
     proof = rc.build_all(config, saved, run_id, cluster) if any(saved['selected'].values()) else {
         'inputsCommit': saved['inputsCommit'], 'inputsHash': saved['inputsHash'], 'selected': saved['selected'], 'sources': {}, 'runs': {}}
-    application_manifest = rc.collect_combined(config, {'release': manifest['release'], 'changes': [c for c in manifest['changes'] if c['type'] == 'application']},
-        manifest['inputs']['commit'], manifest['inputs']['sha256'], manifest['release'].get('databaseScripts', []), proof) if proof['runs'] else {'changes': []}
+    completed_manifest = rc.collect_combined(config, {'release': manifest['release'], 'changes': manifest['changes']},
+        manifest['inputs']['commit'], manifest['inputs']['sha256'], manifest['release'].get('databaseScripts', []), proof)
+    if foundation:
+        completed = next(c for c in completed_manifest['changes'] if c['type'] == 'application-foundation')
+        for field in ('chart', 'registry', 'chartVersion', 'chartDigest', 'chartSource', 'source', 'configuration'):
+            require(completed[field] == foundation[0][field], 'Executed 3scale result differs from the approved manifest')
+        completed['build'] = proof['runs']['foundation']
     # Fail closed if Foundation moved while application builds were running.
     foundation_preflight(config, manifest)
     record = {'schemaVersion': 1, 'environment': environment, 'status': 'gitops-updated', 'deploymentHealth': 'not-checked-argo-disabled',
               'approval': evidence, 'runId': run_id, 'runName': run_name,
-              'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': application_manifest['changes'] + foundation,
+              'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': completed_manifest['changes'],
               'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
     store.write({key: record})
     return record

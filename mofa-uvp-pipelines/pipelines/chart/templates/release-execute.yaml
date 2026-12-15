@@ -87,7 +87,7 @@ kind: Pipeline
 metadata:
   name: application-release-run-workflow
 spec:
-  description: Verify the merged release PR, build applications from approved release revisions, reuse Foundation artifacts and record preprod GitOps outcome. No Argo sync or production writes.
+  description: Verify the merged release PR, build applications from approved release revisions, run pinned 3scale CI and record preprod GitOps outcome. No Argo sync or production writes.
   params:
     - {name: pr-id, type: string, default: ""}
     - {name: release-version, type: string, default: ""}

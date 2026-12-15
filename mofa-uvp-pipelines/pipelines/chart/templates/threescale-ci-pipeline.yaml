@@ -41,6 +41,7 @@ spec:
       description: validate performs no remote writes; publish also publishes/reuses the chart and updates GitOps.
     - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
     - {name: source-commit, type: string, default: ""}
+    - {name: approved-foundation, type: string, default: "", description: Optional immutable Foundation entry supplied by the approved release coordinator.}
     - name: first-deployment
       type: string
       default: "false"
@@ -76,12 +77,14 @@ spec:
         - {name: mode, value: $(params.mode)}
         - {name: first-deployment, value: $(params.first-deployment)}
         - {name: sync-argocd, value: $(params.sync-argocd)}
+        - {name: approved-foundation, value: $(params.approved-foundation)}
       taskSpec:
         params:
           - {name: environment, type: string}
           - {name: mode, type: string}
           - {name: first-deployment, type: string}
           - {name: sync-argocd, type: string}
+          - {name: approved-foundation, type: string}
         workspaces:
           - name: source
 {{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
@@ -108,6 +111,7 @@ spec:
               - {name: RUN_MODE, value: $(params.mode)}
               - {name: FIRST_DEPLOYMENT, value: $(params.first-deployment)}
               - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
+              - {name: APPROVED_FOUNDATION, value: $(params.approved-foundation)}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
 {{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}

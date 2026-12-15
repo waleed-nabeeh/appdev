@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -258,6 +259,16 @@ class Flow:
     def record(self):
         self.state_file.write_text(json.dumps(self.state, indent=2))
 
+    def check_approved_configuration(self, directory):
+        expected = self.state.get('approvedFoundation')
+        if not expected:
+            return
+        actual = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+                  if (directory / name).is_file() else None
+                  for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml')}
+        require(actual == expected['configuration']['files'],
+                'Generated 3scale configuration differs from the approved release; prepare a new release')
+
     def prepare(self, mode, first_deployment):
         c = self.config
         require(mode in ("validate", "publish"), "mode must be validate or publish")
@@ -286,6 +297,28 @@ class Flow:
         require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?", version),
                 "Chart.yaml must contain an approved SemVer without build metadata")
         self.state["chartVersion"] = version
+        approved = os.environ.get('APPROVED_FOUNDATION', '')
+        if approved:
+            require(len(approved) <= 65536, 'Approved Foundation input is too large')
+            expected = json.loads(approved)
+            require(isinstance(expected, dict) and expected.get('type') == 'application-foundation' and
+                    expected.get('component') == '3scale' and expected.get('chart') == 'threescale-crs' and
+                    expected.get('registry') == c['registry'] and expected.get('chartVersion') == version,
+                    '3scale chart identity/version differs from the approved release')
+            source = expected.get('source', {})
+            require(source.get('repository') == c['sourceRepository'] and
+                    source.get('commit') == self.state['sourceCommit'] and
+                    re.fullmatch(r'[0-9a-f]{40}', source.get('commit', '')),
+                    '3scale checkout differs from the approved source commit')
+            target = expected.get('configuration', {})
+            require((target.get('repository'), target.get('branch'), target.get('directory'), target.get('commit')) ==
+                    (c['gitopsRepository'], c['branch'], c['valuesDirectory'], self.state['baselineCommit']),
+                    '3scale GitOps baseline differs from the approved release')
+            require(isinstance(target.get('files'), dict) and
+                    re.fullmatch(r'sha256:[0-9a-f]{64}', expected.get('chartDigest', '')),
+                    'Approved 3scale configuration hashes or chart digest are missing')
+            self.state['approvedFoundation'] = expected
+            self.check_approved_configuration(relative(self.gitops, c['valuesDirectory']))
         self.out.mkdir()
         old = relative(self.gitops, c["valuesDirectory"])
         baseline = self.work / "threescale-baseline"
@@ -340,6 +373,7 @@ class Flow:
         run(["python3", "values/tests/run_tests.py"], cwd=self.source)
         run(["bash", "charts/threescale-crs/tests/run.sh"], cwd=self.source)
         run(build, cwd=self.source)
+        self.check_approved_configuration(self.out)
         # Validate the existing Git-managed Application before any registry or Git write.
         manage_argo = c.get('argocd', {}).get('enabled', False)
         self.state['manageArgo'] = manage_argo
@@ -427,6 +461,7 @@ class Flow:
                     "Chart version already exists with different content; increment Chart.yaml version")
             log = pull.stdout + pull.stderr
         else:
+            require(not self.state.get('approvedFoundation'), 'Approved 3scale chart is unavailable; release execution cannot publish a replacement')
             # Fail closed on TLS/auth/network errors, not as if the chart did not exist.
             error = (pull.stdout + pull.stderr).lower()
             require("not found" in error or "manifest_unknown" in error or "404" in error,
@@ -434,6 +469,9 @@ class Flow:
             log = run(["helm", "push", archive, self.config["registry"]], capture=True, include_stderr=True)
         match = re.search(r"Digest:\s*(sha256:[0-9a-f]{64})", log)
         require(match, "Registry did not return an OCI digest")
+        if self.state.get('approvedFoundation'):
+            require(match.group(1) == self.state['approvedFoundation']['chartDigest'],
+                    'OCI chart digest differs from the approved release')
         self.state["chartDigest"] = match.group(1)
         self.record()
         print(f"Chart published/reused: threescale-crs:{version} {match.group(1)}")
@@ -469,7 +507,11 @@ class Flow:
         chart_changed = self.catalog_enabled() and (previous.get('version'), previous.get('digest')) != (
             self.state['chartVersion'], self.state['chartDigest'])
         provenance_changed = self.catalog_enabled() and self.state.get('baselineSourceCommit') != self.state['sourceCommit']
-        if self.git("diff", "--cached", "--name-only") or chart_changed or provenance_changed:
+        changed_paths = self.git("diff", "--cached", "--name-only")
+        if self.state.get('approvedFoundation'):
+            require(not changed_paths and not chart_changed and not provenance_changed,
+                    '3scale replay would alter the approved GitOps configuration; prepare a new release')
+        if changed_paths or chart_changed or provenance_changed:
             self.git("-c", "user.name=MOFA Pipeline", "-c", "user.email=pipelines@mofa.gov.sa", "commit",
                      "--allow-empty", "-m", f"3scale({c['environment']}): {self.state['sourceCommit']} chart {self.state['chartVersion']}")
             # No force/rebase: a competing publication must re-run deletion gates.
