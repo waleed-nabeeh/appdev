@@ -278,6 +278,8 @@ releaseLifecycle:
     authSecret: backend-pr-webhook-auth
     credentials:
       create: false
+      username: azure-devops
+      password: ""
       # Supply the complete Basic header once through --set-file; live credentials are reused on upgrades.
       authorization: ""
 

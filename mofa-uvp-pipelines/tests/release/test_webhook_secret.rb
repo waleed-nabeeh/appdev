@@ -48,6 +48,18 @@ Dir.mktmpdir('release-auth-input') do |dir|
   File.write(file,rotated)
   docs, _, ok = render(root,source,lookup,owned,['--set-file','releaseLifecycle.triggers.credentials.authorization='+file])
   raise 'Explicit rotation failed' unless ok && Base64.strict_decode64(docs[0]['data']['authorization'])==rotated
+  File.write(file,"fixture-password\n")
+  raw_flags = ['--set','releaseLifecycle.triggers.credentials.create=true','--set-file',
+               'releaseLifecycle.triggers.credentials.password='+file]
+  docs, _, ok = render(root,source,lookup,{},raw_flags)
+  expected = 'Basic '+Base64.strict_encode64('azure-devops:fixture-password')
+  raise 'Plain password file bootstrap failed' unless ok && Base64.strict_decode64(docs[0]['data']['authorization'])==expected
+  File.write(file,"fixture-password\r\n")
+  docs, _, ok = render(root,source,lookup,{},raw_flags)
+  raise 'CRLF password file failed' unless ok && Base64.strict_decode64(docs[0]['data']['authorization'])==expected
+  File.write(file,"invalid\nsecond-line")
+  _, _, ok = render(root,source,lookup,{},raw_flags)
+  raise 'Multiline password accepted' if ok
   File.write(file,'Bearer invalid')
   _, _, ok = render(root,source,lookup,{},flags)
   raise 'Invalid authorization accepted' if ok

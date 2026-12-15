@@ -54,20 +54,24 @@ while the applicable approved required reviewer policy remains mandatory.
 ## First webhook credential installation
 
 The Prepare pod mounts the webhook Secret, so it must exist before that pod starts.
-The chart can now create the Secret during installation. Supply the complete Basic
-header securely once (do not put credentials in Git):
+Put the agreed plain password in `~/webhook-password` on the bastion (one line),
+protect it with `chmod 600`, and supply that file once during installation:
 
 ```bash
-cd ~/appdev/mofa-uvp-pipelines
-read -rsp 'Agreed webhook password: ' WEBHOOK_PASSWORD
-echo
-printf 'Basic %s' "$(printf 'azure-devops:%s' "$WEBHOOK_PASSWORD" | base64 | tr -d '\n')" |
-  helm upgrade --install release-pipeline ./pipelines/chart -n devops \
-    -f config/application-build/values.yaml \
-    --set releaseLifecycle.triggers.credentials.create=true \
-    --set-file releaseLifecycle.triggers.credentials.authorization=/dev/stdin
-unset WEBHOOK_PASSWORD
+cd ~/appdev
+git pull origin develop
+cd mofa-uvp-pipelines
+chmod 600 "$HOME/webhook-password"
+helm upgrade --install release-pipeline ./pipelines/chart -n devops \
+  -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=true \
+  --set-file releaseLifecycle.triggers.credentials.password="$HOME/webhook-password"
 ```
+
+The default username is `azure-devops`; Helm builds the Basic header automatically.
+A single trailing LF or CRLF is accepted. Multiline passwords are rejected. The
+complete `credentials.authorization` header input remains supported as an alternative;
+do not supply both inputs. Do not put the password or its file in Git.
 
 This creates the existing configured name `backend-pr-webhook-auth`; no separate
 `oc create secret` command is required. Later normal Helm upgrades need no credential

@@ -7,6 +7,18 @@
 {{- end }}
 {{- if or $create $owned }}
 {{- $data := deepCopy (get $existing "data" | default dict) }}
+{{- if and .Values.releaseLifecycle.triggers.credentials.authorization .Values.releaseLifecycle.triggers.credentials.password }}
+{{- fail "Supply webhook password or authorization, not both" }}
+{{- end }}
+{{- if .Values.releaseLifecycle.triggers.credentials.password }}
+{{- $username := .Values.releaseLifecycle.triggers.credentials.username }}
+{{- $password := .Values.releaseLifecycle.triggers.credentials.password | trimSuffix "\n" | trimSuffix "\r" }}
+{{- if or (not $username) (regexMatch "[:\r\n]" $username) (not $password) (regexMatch "[\r\n]" $password) }}
+{{- fail "Webhook credentials require a username and a single-line password file" }}
+{{- end }}
+{{- $authorization := printf "Basic %s" (printf "%s:%s" $username $password | b64enc) }}
+{{- $_ := set $data "authorization" ($authorization | b64enc) }}
+{{- end }}
 {{- if .Values.releaseLifecycle.triggers.credentials.authorization }}
 {{- $authorization := trim .Values.releaseLifecycle.triggers.credentials.authorization }}
 {{- if not (regexMatch "^Basic [A-Za-z0-9+/]+=*$" $authorization) }}
@@ -14,7 +26,7 @@
 {{- end }}
 {{- $_ := set $data "authorization" ($authorization | b64enc) }}
 {{- end }}
-{{- $_ := required "First webhook Secret creation requires releaseLifecycle.triggers.credentials.authorization via --set-file" (get $data "authorization") }}
+{{- $_ := required "First webhook Secret creation requires releaseLifecycle.triggers.credentials.password or authorization via --set-file" (get $data "authorization") }}
 apiVersion: v1
 kind: Secret
 metadata:
