@@ -4,7 +4,8 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
 `release-inputs.yaml` provides the initial selection; it is not the Run input.
 
 1. Start **application-release-prepare** in devops, service account pipeline.
-   Enter the agreed product `base-version`, for example `1.0.0` for the trial.
+   Enter `target-environment: preprod` and the agreed product `base-version`,
+   for example `1.0.0` for the trial.
 2. Prepare reads the selections, pins application source commits and the existing
    published 3scale chart/configuration, reserves the next RC in versioning/master,
    and creates `releases/<RC>/release.yaml` on a temporary proposal branch.
@@ -26,6 +27,22 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
    recorded in versioning/master at `releases/executions/<RC>/preprod.yaml`.
    The approved release.yaml in ocp remains unchanged. Successful executions are
    reused. A different execution owner is rejected while a release is claimed.
+
+## Target environment
+
+Prepare accepts `target-environment` (default preprod) and records it as
+`release.environment` inside the versioned manifest before review. Run uses the
+approved environment; the webhook cannot choose or change the destination. Its
+execution record also includes environment. Current preprod source/GitOps mappings
+and disabled Argo synchronization remain unchanged.
+
+PROD/DR inputs are rejected before planning or execution while combined promotion
+is unfinished. A target flag must not turn a preprod build into production delivery.
+For the upcoming PROD trial, the agreed 3scale mapping will reuse
+`3scale-gitops/ocp-preprod`, `envs/preprod` and the approved chart. That is reuse of
+the current Foundation baseline, not a separate production 3scale deployment.
+Actual combined promotion of accepted artifacts and PROD/DR execution remain
+outstanding. Use target-environment=preprod for the current test.
 
 ## Required Azure branch policy
 

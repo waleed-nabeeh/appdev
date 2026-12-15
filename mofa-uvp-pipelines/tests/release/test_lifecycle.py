@@ -70,6 +70,24 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(all(c['source']['commit'] == self.f.source_commit and 'imageDigest' not in c for c in apps))
         self.assertEqual(manifest['evidence']['versioningRevision'], 'master')
 
+    def test_environment_is_approved_and_unmapped_targets_fail_before_writes(self):
+        self.assertEqual(self.manifest()['release']['environment'], 'preprod')
+        self.assertEqual(life.target_environment(self.config, 'preprod'), 'preprod')
+        for environment in ('prod', 'dr', 'unknown', ''):
+            with self.subTest(environment=environment), self.assertRaises(ValueError):
+                life.target_environment(self.config, environment)
+        inputs = copy.deepcopy(self.fixture.inputs)
+        inputs['release']['environment'] = 'prod'
+        with patch.object(rp, 'collect') as collect:
+            with self.assertRaisesRegex(ValueError, 'input environment differs'):
+                life.plan(self.config, inputs, self.f.target, rp.fingerprint(inputs), [])
+            collect.assert_not_called()
+        cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+        with self.assertRaises(ValueError):
+            life.approved({**self.config, 'environment':'prod'},42,self.API)
+        self.assertEqual(cluster.calls, [])
+        self.assertEqual(self.refs, {})
+
     def test_valid_merged_approval_binds_exact_manifest(self):
         manifest, selected, evidence, _ = life.approved(self.config, 42, self.API)
         self.assertEqual(evidence['manifestCommit'], self.merge_commit)

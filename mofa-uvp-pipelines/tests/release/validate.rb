@@ -18,7 +18,7 @@ after = render(true)
 before.each { |key, value| check(after[key] == value, "Changed existing resource #{key}") }
 check(after.keys - before.keys == [['ConfigMap', 'release-prepare-config'], ['Pipeline', 'application-release-prepare']], 'Unexpected release resources/RBAC')
 spec = after.fetch(['Pipeline', 'application-release-prepare'])['spec']
-check(spec['params'].map { |p| p['name'] } == ['base-version'], 'Only business version should be required')
+check(spec['params'].map { |p| p['name'] } == ['target-environment','base-version'], 'Prepare must capture version and target environment')
 check(!spec.key?('workspaces'), 'Preparation must not need manual PVC/Secret inputs')
 task = spec['tasks'].fetch(0)
 check(task['retries'] == 2 && task['taskSpec']['results'].map { |r| r['name'] }.sort == spec['results'].map { |r| r['name'] }.sort, 'Retry/result mismatch')
@@ -91,7 +91,7 @@ output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', '
 check(status.success?, error)
 combined = YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 input_spec = combined.fetch(['Pipeline','application-release-prepare'])['spec']
-check(input_spec['params'].map { |p| p['name'] } == ['base-version'] && !input_spec.key?('workspaces'), 'Prepare must take only base-version')
+check(input_spec['params'].map { |p| p['name'] } == ['target-environment','base-version'] && !input_spec.key?('workspaces'), 'Prepare must take version and approved target')
 check(input_spec['results'].map { |r| r['name'] }.include?('pull-request-url'), 'Prepare must return an approval PR')
 input_step = input_spec['tasks'][0]['taskSpec']['steps'][0]
 check(input_step['env'].include?({'name'=>'RELEASE_STAGE','value'=>'plan'}) && input_step['script'].include?('/configuration/release_lifecycle.py'), 'Prepare must plan a versioned approval PR')
@@ -143,3 +143,7 @@ check(!prepare_step['script'].include?('release_webhook.py'), 'Prepare must not 
 check(!combined.key?(['Role','release-webhook-setup']) && !combined.key?(['RoleBinding','release-webhook-setup']), 'Remove setup-only permissions')
 check(!combined.fetch(['ConfigMap','release-prepare-config'])['data'].key?('release_webhook.py'), 'Remove setup helper from mounted configuration')
 puts 'PASS: Azure webhook registration removed; merge listener and credential support retained'
+
+check(input_spec['params'].find { |p| p['name']=='target-environment' }['default']=='preprod', 'Keep current preprod mapping')
+check(input_step['env'].include?({'name'=>'TARGET_ENVIRONMENT','value'=>'$(params.target-environment)'}), 'Environment must reach planner')
+puts 'PASS: target-environment input defaults to preprod and reaches approval planning'

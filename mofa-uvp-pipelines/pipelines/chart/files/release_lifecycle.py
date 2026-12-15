@@ -14,7 +14,19 @@ import release_candidate as rc
 from foundation_versioning import fingerprint, require, files
 
 
+def target_environment(config, requested):
+    require(requested in ('preprod', 'prod', 'dr'), 'Choose target-environment preprod, prod or dr')
+    require(requested == 'preprod',
+            'PROD/DR require promotion of an accepted release; combined promotion is not enabled yet. Use preprod for this test')
+    require(config.get('environment', 'preprod') == requested,
+            'Requested environment differs from the installed release target mapping')
+    return requested
+
+
 def plan(config, inputs, commit, input_hash, scripts):
+    environment = target_environment(config, config.get('environment', 'preprod'))
+    require(inputs.get('release', {}).get('environment', environment) == environment,
+            'Release input environment differs from target-environment; review the selection before preparing')
     selected = rc.validate_selection(config, inputs)
     if selected['foundation']:
         foundation = {'release': inputs['release'], 'changes': [{'type': 'application-foundation', 'component': '3scale'}]}
@@ -25,6 +37,7 @@ def plan(config, inputs, commit, input_hash, scripts):
                     'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': commit,
                                'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
     manifest['release']['workflow'] = 'approval-first'
+    manifest['release']['environment'] = environment
     manifest['evidence']['versioningRevision'] = config['foundationVersioning']['revision']
     for scope in ('backend', 'frontend'):
         if not selected[scope]:
@@ -106,6 +119,9 @@ def approved(config, pr_id, api_factory=rp.Azure):
             manifest['release'].get('workflow') == 'approval-first' and manifest['release'].get('initialBaseline') is True,
             'Use an approval-first initial release plan; artifact-first trial proposals cannot be executed here')
     require(manifest.get('evidence', {}).get('versioningRevision') == config['foundationVersioning']['revision'], 'Versioning branch differs from approved plan')
+    require(manifest['release'].get('environment'),
+            'Approved manifest has no target environment; create a fresh Prepare PR after the chart update')
+    target_environment(config, manifest['release']['environment'])
     path = 'releases/' + version + '/release.yaml'
     with tempfile.TemporaryDirectory(prefix='release-approval-') as directory:
         repo = git.checkout(Path(directory))
@@ -200,13 +216,14 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
             'Webhook merge commit differs from the approved PR')
     require(expected_version is None or (version == expected_version and fingerprint(manifest) == expected_hash),
             'Release on ocp differs from its approved manifest')
-    key = 'executions/' + version + '/preprod.yaml'
+    environment = target_environment(config, manifest['release']['environment'])
+    key = 'executions/' + version + '/' + environment + '.yaml'
     previous = store.read(key)
     if previous:
         require(previous['approval'] == evidence, 'Prior execution belongs to another approved manifest')
         return previous
     # One owner per approved candidate prevents concurrent rebuild/redeployment.
-    store.write({'claims/' + version + '/preprod.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
+    store.write({'claims/' + version + '/' + environment + '.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
     foundation = foundation_preflight(config, manifest)
     saved = {'inputsCommit': manifest['inputs']['commit'], 'inputsHash': manifest['inputs']['sha256'],
              'selected': {**selected, 'foundation': []}, 'sources': {}}
@@ -221,7 +238,7 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
         manifest['inputs']['commit'], manifest['inputs']['sha256'], manifest['release'].get('databaseScripts', []), proof) if proof['runs'] else {'changes': []}
     # Fail closed if Foundation moved while application builds were running.
     foundation_preflight(config, manifest)
-    record = {'schemaVersion': 1, 'status': 'gitops-updated', 'deploymentHealth': 'not-checked-argo-disabled',
+    record = {'schemaVersion': 1, 'environment': environment, 'status': 'gitops-updated', 'deploymentHealth': 'not-checked-argo-disabled',
               'approval': evidence, 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': application_manifest['changes'] + foundation,
               'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
@@ -233,6 +250,9 @@ def main():
     config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
     stage = os.environ['RELEASE_STAGE']
     if stage == 'plan':
+        environment = target_environment(config, os.environ.get('TARGET_ENVIRONMENT', config.get('environment', 'preprod')))
+        config = {**config, 'environment': environment}
+        print('Preparing release for environment: ' + environment, flush=True)
         result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
         for name, value in result.items():
             (Path('/tekton/results') / name).write_text(value)
@@ -247,7 +267,7 @@ def main():
             require(not merge or re.fullmatch(r'[0-9a-f]{40}', merge), 'Invalid webhook merge commit')
             record = execute(config, pr_id, os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster, expected_merge=merge or None)
         Path('/tekton/results/release-version').write_text(record['approval']['releaseId'])
-        Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/preprod.yaml')
+        Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/' + record['environment'] + '.yaml')
         print('Approved release recorded: ' + record['approval']['releaseId'] + '; GitOps updated, Argo health not checked', flush=True)
 
 

@@ -142,6 +142,10 @@ spec:
 spec:
   description: Prepare an initial release manifest and approval PR in UnifiedVisa-Releases/ocp. With releaseLifecycle enabled, plan all selected BE/FE/Foundation components without building or deploying.
   params:
+    - name: target-environment
+      type: string
+      default: {{ .Values.releasePreparation.environment | quote }}
+      description: Target captured before approval. Currently preprod is executable; PROD/DR require the promotion flow.
     - name: base-version
       type: string
       description: Agreed product X.Y.Z; the pipeline reserves the next X.Y.Z-rc.N in versioning. No manual source SHA.
@@ -154,9 +158,11 @@ spec:
       retries: 2
       params:
         - {name: base-version, value: $(params.base-version)}
+        - {name: target-environment, value: $(params.target-environment)}
       taskSpec:
         params:
           - {name: base-version, type: string}
+          - {name: target-environment, type: string}
         results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
           - name: {{ $name }}
@@ -174,6 +180,7 @@ spec:
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RESULTS_DIRECTORY, value: /tekton/results}
               - {name: RELEASE_STAGE, value: plan}
