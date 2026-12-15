@@ -21,13 +21,15 @@ def render(root, source, lookup, existing, extra=[])
     fixture = '(fromJson ' + JSON.generate(JSON.generate(existing)) + ')'
     File.write(File.join(dir,'templates/secret.yaml'), source.sub(lookup, fixture))
     out, err, status = Open3.capture3('helm','template','release-pipeline',dir,'-n','devops',
-      '-f',File.join(root,'pipelines/chart/values.yaml'),'-f',File.join(root,'config/application-build/values.yaml'),*extra)
+      '-f',File.join(root,'pipelines/chart/values.yaml'),'-f',File.join(root,'config/application-build/values.yaml'),'--set','releaseLifecycle.triggers.credentials.create=false',*extra)
     [YAML.load_stream(out).compact, err, status.success?]
   end
 end
 
 docs, _, ok = render(root, source, lookup, owned)
 raise 'Existing owned Secret must survive normal upgrade' unless ok && docs[0]['data']==owned['data']
+docs, _, ok = render(root, source, lookup, owned, ['--set','releaseLifecycle.triggers.credentials.create=true'])
+raise 'Enabled creation must reuse existing owned credentials without a file' unless ok && docs[0]['data']==owned['data']
 docs, _, ok = render(root, source, lookup, owned, ['--set','releaseLifecycle.enabled=false'])
 raise 'Disabling release flow must retain owned credentials' unless ok && docs[0]['data']==owned['data']
 external = {'metadata'=>{},'data'=>owned['data']}

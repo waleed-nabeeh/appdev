@@ -68,6 +68,8 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   --set-file releaseLifecycle.triggers.credentials.password="$HOME/webhook-password"
 ```
 
+Shared values already set `releaseLifecycle.triggers.credentials.create=true`.
+The file path is `$HOME/webhook-password` (equivalently `~/webhook-password`).
 The default username is `azure-devops`; Helm builds the Basic header automatically.
 A single trailing LF or CRLF is accepted. Multiline passwords are rejected. The
 complete `credentials.authorization` header input remains supported as an alternative;
@@ -76,7 +78,7 @@ do not supply both inputs. Do not put the password or its file in Git.
 This creates the existing configured name `backend-pr-webhook-auth`; no separate
 `oc create secret` command is required. Later normal Helm upgrades need no credential
 arguments: the chart reads and preserves its installed Secret, including when the
-release flow is disabled. Supply authorization again only for an intentional rotation.
+release flow is disabled. Supply credentials again only for an intentional rotation.
 Helm needs permission to read the named Secret for lookup.
 
 If the Secret already exists outside this Helm release, keep credentials.create=false

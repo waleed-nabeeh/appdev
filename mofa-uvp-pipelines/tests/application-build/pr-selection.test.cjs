@@ -6,7 +6,7 @@ const {selectDiff} = require('../../pipelines/chart/files/backend-dispatch.js');
 const {makeFanoutRun} = require('../../pipelines/chart/files/build-fanout-dispatch.js');
 const {verifyPullRequest, azureReader, verifyFromEnv} = require('../../pipelines/chart/files/azure-pr-check.js');
 const docs = [];
-yaml.loadAll(require('node:child_process').execFileSync('helm', ['template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml'], {encoding: 'utf8'}), d => {if(d) docs.push(d);});
+yaml.loadAll(require('node:child_process').execFileSync('helm', ['template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false'], {encoding: 'utf8'}), d => {if(d) docs.push(d);});
 const get = (kind, name) => docs.find(d => d.kind === kind && d.metadata.name === name);
 for (const scope of ['backend', 'frontend']) {
   const config = JSON.parse(get('ConfigMap', scope + '-dispatch-config').data['config.json']);

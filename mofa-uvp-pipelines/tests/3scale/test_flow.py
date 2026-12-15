@@ -473,7 +473,7 @@ class LauncherTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         rendered = subprocess.run(['helm', 'template', 'release-pipeline', 'pipelines/chart',
-                                   '-n', 'devops', '-f', 'config/application-build/values.yaml'], cwd=ROOT,
+                                   '-n', 'devops', '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false'], cwd=ROOT,
                                   text=True, capture_output=True, check=True)
         documents = list(ci.yaml.safe_load_all(rendered.stdout))
         cls.pipeline = next(d for d in documents if d and d['kind'] == 'Pipeline'

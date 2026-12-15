@@ -9,7 +9,7 @@ def check(ok, message)
   raise message unless ok
 end
 command = ['helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops',
-           '-f', 'config/application-build/values.yaml']
+           '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false']
 output, error, status = Open3.capture3(*command)
 check(status.success?, error)
 documents = YAML.load_stream(output).compact

@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(*flags)
   out, err, status = Open3.capture3('helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops',
-                                 '-f', 'config/application-build/values.yaml', *flags)
+                                 '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', *flags)
   check(status.success?, err)
   YAML.load_stream(out).compact
 end

@@ -15,7 +15,7 @@ class LauncherTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         text = subprocess.check_output(['helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops',
-                                       '-f', 'config/application-build/values.yaml', '--set', 'releaseCandidate.enabled=true'], cwd=ROOT, text=True)
+                                       '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releaseCandidate.enabled=true'], cwd=ROOT, text=True)
         documents = list(yaml.safe_load_all(text))
         pipeline = next(d for d in documents if d and d.get('kind') == 'Pipeline' and
                         d['metadata']['name'] == 'application-release-candidate')

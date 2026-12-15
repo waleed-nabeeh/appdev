@@ -2,7 +2,7 @@ require 'yaml'
 require 'json'
 require 'open3'
 Dir.chdir(File.expand_path('../..', __dir__))
-out, err, status = Open3.capture3('helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml')
+out, err, status = Open3.capture3('helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false')
 raise err unless status.success?
 docs = YAML.load_stream(out).compact
 File.write('/tmp/mofa-versioning-fixture.json', JSON.generate(docs))

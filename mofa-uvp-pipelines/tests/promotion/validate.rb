@@ -22,7 +22,7 @@ check(customer_values.dig('gitops', 'revision') == 'production', 'Customer promo
     check(settings[environment + 'File'] == "#{environment == 'prod' ? 'production' : 'dr'}/apps/#{scope}.yaml", 'Customer target path must be explicit')
   end
 end
-command = %w[helm template release-pipeline pipelines/chart -n devops -f config/application-build/values.yaml]
+command = %w[helm template release-pipeline pipelines/chart -n devops -f config/application-build/values.yaml --set releaseLifecycle.triggers.credentials.create=false]
 docs = YAML.load_stream(run(*command)).compact
 %w[backend frontend].each do |scope|
   find = ->(kind, name) { docs.find { |d| d['kind'] == kind && d['metadata']['name'] == name } || raise("Missing #{kind}/#{name}") }

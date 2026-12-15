@@ -3,7 +3,7 @@ require 'open3'
 Dir.chdir(File.expand_path('../..', __dir__))
 def render(*args)
   out, err, status = Open3.capture3('helm', 'template', 'release-pipeline', 'pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', *args)
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', *args)
   raise err unless status.success?
   YAML.load_stream(out).compact
 end

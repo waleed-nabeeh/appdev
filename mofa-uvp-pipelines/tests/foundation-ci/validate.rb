@@ -12,7 +12,7 @@ end
 
 def render(*extra)
   out, err, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', *extra)
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', *extra)
   check(status.success?, err)
   YAML.load_stream(out).compact
 end
