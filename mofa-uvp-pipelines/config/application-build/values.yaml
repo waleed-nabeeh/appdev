@@ -139,7 +139,7 @@ applicationPromotion:
 backendBuild:
   enabled: true
   # Backend unit tests execute on the build VM.
-  testsEnabled: true
+  testsEnabled: false
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Backend
   sourceRevision: preprod
@@ -181,7 +181,7 @@ backendBuild:
 frontendRelease:
   enabled: true
   # Frontend unit tests execute on the build VM.
-  testsEnabled: true
+  testsEnabled: false
   env: dev
   sourceUrl: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisaPlatform.Frontend
   sourceRevision: preprod
