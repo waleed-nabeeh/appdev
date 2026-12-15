@@ -257,7 +257,6 @@ foundationVersioning:
 releasePreparation:
   enabled: false
   initializeInputs: false
-  configureWebhook: false
   runSelectedPipelines: false
   seedTestInputs: false
   repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases

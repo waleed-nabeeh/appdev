@@ -12,8 +12,6 @@ kind: ConfigMap
 metadata:
   name: release-prepare-config
 data:
-  release_webhook.py: |
-{{ .Files.Get "files/release_webhook.py" | indent 4 }}
   release_prepare.py: |
 {{ .Files.Get "files/release_prepare.py" | indent 4 }}
   foundation_versioning.py: |
@@ -168,10 +166,6 @@ spec:
             configMap: {name: release-prepare-config}
           - name: git-credentials
             secret: {secretName: git-credentials}
-{{- if .Values.releasePreparation.configureWebhook }}
-          - name: webhook-auth
-            secret: {secretName: {{ .Values.releaseLifecycle.triggers.authSecret | quote }}}
-{{- end }}
         steps:
           - name: prepare
             image: {{ required "threeScaleCi.toolsImage is required for release preparation" .Values.threeScaleCi.toolsImage | quote }}
@@ -183,15 +177,9 @@ spec:
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RESULTS_DIRECTORY, value: /tekton/results}
               - {name: RELEASE_STAGE, value: plan}
-{{- if .Values.releasePreparation.configureWebhook }}
-              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
-{{- end }}
             volumeMounts:
               - {name: configuration, mountPath: /configuration, readOnly: true}
               - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
-{{- if .Values.releasePreparation.configureWebhook }}
-              - {name: webhook-auth, mountPath: /credentials/webhook, readOnly: true}
-{{- end }}
             script: |
               #!/bin/bash
               set -euo pipefail
@@ -200,36 +188,6 @@ spec:
               cp -R /credentials/git/. "$HOME"/
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
-{{- if .Values.releasePreparation.configureWebhook }}
-              python3 /configuration/release_webhook.py
-{{- end }}
               python3 /configuration/{{ ternary "release_lifecycle.py" "release_prepare.py" .Values.releaseLifecycle.enabled }}
 {{- end }}
-{{- end }}
-
-{{- if and .Values.releasePreparation.enabled .Values.releasePreparation.configureWebhook }}
-{{- if or (not .Values.releaseLifecycle.enabled) (not .Values.releaseLifecycle.triggers.enabled) .Values.releasePreparation.initializeInputs .Values.releasePreparation.runSelectedPipelines }}
-{{- fail "releasePreparation.configureWebhook requires approval-first preparation and enabled releaseLifecycle triggers" }}
-{{- end }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: release-webhook-setup
-rules:
-  - apiGroups: [route.openshift.io]
-    resources: [routes]
-    resourceNames: [release-merge-webhook]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: release-webhook-setup
-subjects:
-  - {kind: ServiceAccount, name: {{ .Values.serviceAccount.name }}, namespace: {{ .Release.Namespace }}}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: release-webhook-setup
 {{- end }}

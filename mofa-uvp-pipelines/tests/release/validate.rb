@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.configureWebhook=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -38,7 +38,7 @@ puts 'PASS: opt-in release preparation, existing-resource parity, single input, 
 
 def candidate_render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.configureWebhook=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseCandidate.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseCandidate.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -66,7 +66,7 @@ puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and e
 
 lifecycle_docs = lambda do |enabled|
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.configureWebhook=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', 'releaseLifecycle.triggers.enabled=false', '--set', "releaseLifecycle.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', 'releaseLifecycle.triggers.enabled=false', '--set', "releaseLifecycle.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -87,7 +87,7 @@ check(config.dig('foundationVersioning','revision') == 'master', 'Keep existing 
 puts 'PASS: approval-first preparation, PR-only execution input, narrow RBAC and preserved master branch'
 
 output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.configureWebhook=false')
+  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false')
 check(status.success?, error)
 combined = YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 input_spec = combined.fetch(['Pipeline','application-release-prepare'])['spec']
@@ -131,23 +131,15 @@ check(route.dig('tls','termination') == 'edge' && route.dig('tls','insecureEdgeT
 release_names = combined.values.select { |d| d['kind'] == 'Pipeline' && d.dig('metadata','name').start_with?('application-release-') }.map { |d| d['metadata']['name'] }.sort
 check(release_names == %w[application-release-prepare application-release-run application-release-run-workflow], 'Remove obsolete release entries from active installation')
 output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.configureWebhook=false', '--set', 'releaseLifecycle.triggers.enabled=false')
+  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releaseLifecycle.triggers.enabled=false')
 check(status.success?, error)
 without_hook = YAML.load_stream(output).compact.to_h { |d| [[d['kind'],d['metadata']['name']],d] }
 without_hook.each { |key,value| check(combined[key] == value, "Webhook changed an existing resource: #{key}") }
 check((combined.keys - without_hook.keys).length == 9, 'Webhook must add only listener/bindings/RBAC/route resources')
 puts 'PASS: authenticated merge trigger, exact PR/commit binding, deterministic run name, HTTPS, scoped RBAC and release cleanup'
 
-output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false')
-check(status.success?, error)
-automatic = YAML.load_stream(output).compact.to_h { |d| [[d['kind'],d['metadata']['name']],d] }
-setup_role = automatic.fetch(['Role','release-webhook-setup'])['rules']
-check(setup_role == [{'apiGroups'=>['route.openshift.io'],'resources'=>['routes'],
-                     'resourceNames'=>['release-merge-webhook'],'verbs'=>['get']}], 'Prepare may read only its webhook Route')
-step = automatic.fetch(['Pipeline','application-release-prepare']).dig('spec','tasks',0,'taskSpec','steps',0)
-check(step['script'].index('python3 /configuration/release_webhook.py') < step['script'].index('python3 /configuration/release_lifecycle.py'), 'Configure hook before creating a release PR')
-volumes = automatic.fetch(['Pipeline','application-release-prepare']).dig('spec','tasks',0,'taskSpec','volumes')
-check(volumes.any? { |v| v['name']=='webhook-auth' && v.dig('secret','secretName')=='backend-pr-webhook-auth' }, 'Reuse existing webhook credentials')
-check(step['volumeMounts'].any? { |v| v['name']=='webhook-auth' && v['readOnly']==true }, 'Webhook credentials must be mounted read-only')
-puts 'PASS: automatic webhook setup before proposal, existing Secret reuse and named Route read permission'
+prepare_step = combined.fetch(['Pipeline','application-release-prepare']).dig('spec','tasks',0,'taskSpec','steps',0)
+check(!prepare_step['script'].include?('release_webhook.py'), 'Prepare must not register Azure webhooks')
+check(!combined.key?(['Role','release-webhook-setup']) && !combined.key?(['RoleBinding','release-webhook-setup']), 'Remove setup-only permissions')
+check(!combined.fetch(['ConfigMap','release-prepare-config'])['data'].key?('release_webhook.py'), 'Remove setup helper from mounted configuration')
+puts 'PASS: Azure webhook registration removed; merge listener and credential support retained'

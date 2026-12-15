@@ -267,7 +267,6 @@ releasePreparation:
   enabled: true
   # Prepare a versioned approval PR; Run executes only after merge.
   initializeInputs: false
-  configureWebhook: true
   runSelectedPipelines: false
   # Read the existing component selection from ocp without replacing it.
   seedTestInputs: false
