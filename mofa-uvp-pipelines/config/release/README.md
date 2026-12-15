@@ -27,6 +27,29 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
    The approved release.yaml in ocp remains unchanged. Successful executions are
    reused. A different execution owner is rejected while a release is claimed.
 
+## Required Azure branch policy
+
+Before the next Prepare, open Azure Repos → Branches → UnifiedVisa-Releases →
+ocp → Branch policies. Enable **Require a minimum number of reviewers**, required
+(not optional), minimum **1**. Turn off **Allow requestors to approve their own
+changes**. Turn off **Allow completion even if some reviewers vote to wait or reject**.
+Enable **Reset all code reviewer votes** when new changes are pushed
+(the API setting resetOnSourcePush=true). Do not bypass policies on completion.
+These settings are required by the existing release approval check, in addition
+to an actual independent human approval. The pipeline does not change Azure policies.
+
+A PR being Completed is insufficient: Azure may permit completion where no Required
+policy was configured. After configuring the branch, create a fresh Prepare PR,
+approve independently and merge. Old merged PRs might not have the required policy
+evidence. Optional or not-applicable policies cannot substitute for the required
+reviewer policy. Other applicable Required policies must also be approved.
+
+On failure the worker reports whether applicable Required evaluations are missing,
+the number of returned evaluations, or each unapproved policy ID/status. For queued
+or running checks, inspect the PR Policies tab and wait for completion. Resolve
+rejected or broken checks before execution. A notApplicable evaluation is ignored,
+while the applicable approved required reviewer policy remains mandatory.
+
 ## One-time Azure service hook setup
 
 After applying Helm, get the HTTPS endpoint on Hub:

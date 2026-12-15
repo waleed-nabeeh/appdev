@@ -147,6 +147,26 @@ class LifecycleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             life.validate_approval(self.pr, self.config, 42, bad)
 
+    def test_not_applicable_policy_does_not_block_an_approved_required_reviewer(self):
+        unrelated = {'configuration': {'id': 9, 'isBlocking': True, 'isEnabled': True}, 'status': 'notApplicable'}
+        self.assertEqual(life.validate_approval(self.pr, self.config, 42, self.policies+[unrelated]), PLAN)
+        with self.assertRaisesRegex(ValueError, 'No applicable enabled Required'):
+            life.validate_approval(self.pr, self.config, 42, [unrelated])
+
+    def test_policy_errors_identify_missing_or_unapproved_evidence(self):
+        with self.assertRaisesRegex(ValueError, 'evaluations returned: 0'):
+            life.validate_approval(self.pr, self.config, 42, [])
+        for status in ('queued', 'running', 'rejected', 'broken'):
+            policy = copy.deepcopy(self.policies)
+            policy[0]['configuration']['id'] = 123
+            policy[0]['status'] = status
+            with self.assertRaisesRegex(ValueError, 'policy 123: '+status):
+                life.validate_approval(self.pr, self.config, 42, policy)
+        policy = copy.deepcopy(self.policies)
+        policy[0]['configuration']['isBlocking'] = False
+        with self.assertRaisesRegex(ValueError, 'No applicable enabled Required'):
+            life.validate_approval(self.pr, self.config, 42, policy)
+
     def test_manifest_changed_in_merge_is_rejected(self):
         path = self.f.release / self.prepared['manifest-path']
         path.write_text(path.read_text().replace('databaseDependency: false','databaseDependency: true'))

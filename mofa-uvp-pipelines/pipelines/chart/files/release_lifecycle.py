@@ -59,8 +59,23 @@ def validate_approval(pr, config, pr_id, evaluations):
     require(not any(r.get('vote', 0) < 0 or (r.get('isRequired') and r.get('vote', 0) < 10) for r in reviewers), 'A reviewer rejected or required approval is missing')
     for identity in config.get('reviewers', []):
         require(any(r.get('id') == identity and r.get('id') != creator and r.get('vote', 0) >= 10 for r in reviewers), 'Configured release reviewer has not approved')
-    blocking = [e for e in evaluations if e.get('configuration', {}).get('isBlocking') is True and e['configuration'].get('isEnabled') is True]
-    require(blocking and all(e.get('status') == 'approved' for e in blocking), 'Required Azure branch policies are missing or not approved')
+    # Azure can report policies which do not apply to this PR; they are not failed gates.
+    blocking = [e for e in evaluations if e.get('configuration', {}).get('isBlocking') is True and
+                e['configuration'].get('isEnabled') is True and e.get('status') != 'notApplicable']
+    require(blocking, 'No applicable enabled Required Azure policy evaluation was returned for this PR on ocp '
+            '(evaluations returned: ' + str(len(evaluations)) + '). Configure the ocp minimum-reviewer branch policy, '
+            'then prepare and approve a new release PR; Completed alone is insufficient')
+    pending = [e for e in blocking if e.get('status') != 'approved']
+    if pending:
+        statuses = {'queued', 'running', 'approved', 'rejected', 'broken'}
+        details = []
+        for evaluation in pending:
+            policy_id = str(evaluation.get('configuration', {}).get('id', ''))
+            policy_id = policy_id if re.fullmatch(r'[0-9]{1,20}', policy_id) else 'unknown'
+            status = evaluation.get('status')
+            details.append('policy ' + policy_id + ': ' + (status if status in statuses else 'unknown'))
+        raise ValueError('Required Azure policy evaluations are not approved: ' + ', '.join(details) +
+                         '. Check this PR Policies tab; queued/running policies must finish, rejected/broken policies must be resolved')
     require(any(e['configuration'].get('settings', {}).get('minimumApproverCount', 0) >= 1 and
                 e['configuration']['settings'].get('resetOnSourcePush') is True and
                 e['configuration']['settings'].get('creatorVoteCounts') is False for e in blocking),
