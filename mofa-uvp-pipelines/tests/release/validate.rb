@@ -66,20 +66,20 @@ puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and e
 
 lifecycle_docs = lambda do |enabled|
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseLifecycle.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', 'releaseLifecycle.triggers.enabled=false', '--set', "releaseLifecycle.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
 old = lifecycle_docs.call(false)
 current = lifecycle_docs.call(true)
 old.each { |key, value| check(key == ['Pipeline', 'application-release-prepare'] || current[key] == value, "Approval flow changed unrelated resource #{key}") }
-check((current.keys - old.keys).sort == [['Role','release-execute'],['RoleBinding','release-execute'],
-      ['Pipeline','application-release-execute'],['Pipeline','application-release-execute-workflow'],['Pipeline','application-release-run']].sort, 'Unexpected approval execution resources')
-execute = current.fetch(['Pipeline','application-release-execute'])['spec']
-check(execute['params'].map { |p| p['name'] } == ['pr-id'] && !execute.key?('workspaces'), 'Execution must ask only for approval PR ID')
+check((current.keys - old.keys).sort == [['Role','release-run'],['RoleBinding','release-run'],
+      ['Pipeline','application-release-run-workflow'],['Pipeline','application-release-run']].sort, 'Unexpected approval execution resources')
+execute = current.fetch(['Pipeline','application-release-run'])['spec']
+check(execute['params'].map { |p| p['name'] } == ['release-version'] && !execute.key?('workspaces'), 'Manual recovery must ask only for release version')
 plan_step = current.fetch(['Pipeline','application-release-prepare'])['spec']['tasks'][0]['taskSpec']['steps'][0]
 check(plan_step['script'].include?('/configuration/release_lifecycle.py'), 'Prepare must plan rather than build before approval')
-execution_role = current.fetch(['Role','release-execute'])['rules']
+execution_role = current.fetch(['Role','release-run'])['rules']
 check(execution_role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']},
       {'apiGroups'=>['tekton.dev'],'resources'=>['taskruns'],'verbs'=>['get']}], 'Execution role must not mutate runs or cluster resources')
 config = YAML.safe_load(current.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
@@ -105,3 +105,35 @@ puts 'PASS: Prepare creates an approval plan and Run accepts only release-versio
 config = YAML.safe_load(combined.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
 check(config['seedTestInputs'] == false, 'Preserve existing ocp selections')
 puts 'PASS: existing ocp selections remain authoritative'
+
+listener = combined.fetch(['EventListener','release-merge'])
+filter = listener.dig('spec','triggers',0,'interceptors',0,'params').find { |p| p['name'] == 'filter' }['value']
+["compareSecret('authorization', 'backend-pr-webhook-auth')", "body.eventType == 'git.pullrequest.updated'",
+ "body.resource.status == 'completed'", "body.resource.mergeStatus == 'succeeded'",
+ "body.resource.targetRefName == 'refs/heads/ocp'", "body.resource.repository.remoteUrl == '" + config['repository'] + "'",
+ 'refs/heads/release/proposals/', 'lastMergeCommit.commitId.matches', 'forkSource == null'].each do |guard|
+  check(filter.include?(guard), "Missing merge trigger guard: #{guard}")
+end
+tt = combined.fetch(['TriggerTemplate','release-merge'])
+run = tt.dig('spec','resourcetemplates',0)
+check(run.dig('spec','pipelineRef','name') == 'application-release-run-workflow', 'Webhook must use the approval-verifying worker')
+check(run.dig('spec','params') == [{'name'=>'pr-id','value'=>'$(tt.params.pr-id)'},
+                                 {'name'=>'merge-commit','value'=>'$(tt.params.merge-commit)'}], 'Webhook must pin PR and merge identity')
+check(run.dig('spec','timeouts','pipeline') == '5h0m0s', 'Webhook timeout must cover actual builds')
+name = run.dig('metadata','name').gsub('$(tt.params.pr-id)', '1234567890').gsub('$(tt.params.merge-commit)', 'a'*40)
+check(name.length <= 63 && !run['metadata'].key?('generateName'), 'Webhook run identity must be deterministic and bounded')
+role = combined.fetch(['Role','release-merge-listener'])['rules']
+check(role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['create']},
+              {'apiGroups'=>[''],'resources'=>['secrets'],'resourceNames'=>['backend-pr-webhook-auth'],'verbs'=>['get']}], 'Merge listener must have bounded permissions')
+route = combined.fetch(['Route','release-merge-webhook'])['spec']
+check(route.dig('tls','termination') == 'edge' && route.dig('tls','insecureEdgeTerminationPolicy') == 'Redirect' &&
+      route.dig('to','name') == 'el-release-merge', 'Merge webhook must use HTTPS and the intended listener')
+release_names = combined.values.select { |d| d['kind'] == 'Pipeline' && d.dig('metadata','name').start_with?('application-release-') }.map { |d| d['metadata']['name'] }.sort
+check(release_names == %w[application-release-prepare application-release-run application-release-run-workflow], 'Remove obsolete release entries from active installation')
+output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
+  '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.enabled=false')
+check(status.success?, error)
+without_hook = YAML.load_stream(output).compact.to_h { |d| [[d['kind'],d['metadata']['name']],d] }
+without_hook.each { |key,value| check(combined[key] == value, "Webhook changed an existing resource: #{key}") }
+check((combined.keys - without_hook.keys).length == 9, 'Webhook must add only listener/bindings/RBAC/route resources')
+puts 'PASS: authenticated merge trigger, exact PR/commit binding, deterministic run name, HTTPS, scoped RBAC and release cleanup'

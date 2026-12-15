@@ -13,21 +13,58 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
    a blocking minimum-reviewer policy with at least one independent approval,
    requester votes excluded, and votes reset when the source changes. No bypass.
    After merge the temporary proposal branch may be deleted.
-4. Start **application-release-run** in devops, service account pipeline.
-   Enter only `release-version`, copied from Prepare, such as `1.0.0-rc.3`.
-   No workspace selection, PR number, source SHA or digest input is required.
-5. Follow its `release-execute-*` child. It finds the versioned file on ocp,
-   discovers its completed PR, checks approval/policies, and matches the file to
-   the approved source, merge commit and immutable versioning reservation before
-   any execution writes. Missing, edited, unapproved or ambiguous plans fail.
-6. BE/FE build from the approved source commits on their release branches using
+4. Merge automatically starts `release-pr-<PR-ID>-<merge-SHA>` through the
+   authenticated release webhook. No release-version copy or manual Run is needed.
+   The worker finds the immutable plan from the exact PR, independently verifies
+   approval/policies, and checks its merge commit against the event before writes.
+   Missing, edited, unapproved or mismatched plans fail before execution.
+5. BE/FE build from the approved source commits on their release branches using
    existing checks/signing/GitOps updates. 3scale reuses and verifies the approved
-   published chart and existing configuration; it does not rebuild the chart or
-   newly deploy Foundation. Keep that baseline unchanged during this test.
-7. Read the worker results `release-version` and `execution-record`. Execution is
+   published chart and existing configuration; it does not rebuild or newly deploy
+   Foundation. Keep that baseline unchanged during this test.
+6. Read worker results `release-version` and `execution-record`. Execution is
    recorded in versioning/master at `releases/executions/<RC>/preprod.yaml`.
    The approved release.yaml in ocp remains unchanged. Successful executions are
-   reused. A second execution owner is rejected while a release is claimed.
+   reused. A different execution owner is rejected while a release is claimed.
+
+## One-time Azure service hook setup
+
+After applying Helm, get the HTTPS endpoint on Hub:
+
+```bash
+oc -n devops get route release-merge-webhook -o jsonpath='https://{.spec.host}{"\n"}'
+oc -n devops get eventlistener release-merge
+```
+
+In Azure DevOps, Project Settings → Service hooks → Create subscription → Web Hooks:
+
+- Event: **Pull request updated**, change **Status changed** (`StatusUpdateNotification`).
+- Repository: **UnifiedVisa-Releases**; target branch **ocp**.
+- URL: the HTTPS Route above. Resource details: **All**.
+- Authentication: same Basic username/password already configured for the backend
+  webhook. The listener reuses `backend-pr-webhook-auth`; no new Secret or password
+  in values is required. A different existing Secret can be selected with
+  `releaseLifecycle.triggers.authSecret`.
+
+This uses the documented Azure [PR status update event](https://learn.microsoft.com/en-us/azure/devops/service-hooks/events#pull-request-updated).
+The listener filters completed/succeeded generated proposal PRs only. Approval
+votes, active/abandoned PRs, failed merges, other repositories/branches and forks
+cannot start a release. Duplicate deliveries use one deterministic run name;
+a repeated delivery may report AlreadyExists without starting another build.
+Azure must reach and trust the Route. A synthetic Azure test event can be filtered;
+validate with a real prepared/approved/merged PR and inspect service-hook history.
+
+The installed release Pipelines are **application-release-prepare**,
+**application-release-run**, and its internal **application-release-run-workflow**.
+Old Candidate/Resume and Execute names are not installed by the shared values.
+Helm removes its obsolete managed Pipeline resources during upgrade. Existing
+PipelineRun history is not explicitly deleted by this change.
+
+For manual recovery only, start **application-release-run** with the exact
+`release-version`. It still verifies the merged approval and reuses a completed
+execution. It cannot take ownership from a different in-progress/failed claim;
+inspect the original worker before retrying. Do not start manual Run concurrently
+with the webhook. No automatic branch deletion is performed.
 
 Argo synchronization remains disabled. Success means GitOps updated and evidence
 recorded, not deployed/healthy. Unit testing remains disabled by request. This is

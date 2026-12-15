@@ -272,6 +272,9 @@ releaseCandidate:
 # Approval-first initial release to GitOps only. Argo/production writes remain separate.
 releaseLifecycle:
   enabled: false
+  triggers:
+    enabled: false
+    authSecret: backend-pr-webhook-auth
 
 # Coverity SAST for selected catalog services; enable after pushing the licensed image.
 coverity:

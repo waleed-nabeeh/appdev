@@ -1,0 +1,145 @@
+{{- if and .Values.releaseLifecycle.enabled .Values.releasePreparation.enabled .Values.releaseLifecycle.triggers.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: release-merge-listener
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: release-merge-listener
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [tekton.dev]
+    resources: [pipelineruns]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ required "releaseLifecycle.triggers.authSecret is required" .Values.releaseLifecycle.triggers.authSecret | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-merge-listener
+  namespace: {{ .Release.Namespace }}
+subjects:
+  - {kind: ServiceAccount, name: release-merge-listener, namespace: {{ .Release.Namespace }}}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: release-merge-listener
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: release-merge-triggers
+  namespace: {{ .Release.Namespace }}
+subjects:
+  - {kind: ServiceAccount, name: release-merge-listener, namespace: {{ .Release.Namespace }}}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-roles
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-release-merge" .Release.Namespace .Release.Name | trunc 63 | trimSuffix "-" }}
+subjects:
+  - {kind: ServiceAccount, name: release-merge-listener, namespace: {{ .Release.Namespace }}}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-clusterroles
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: release-merge
+  namespace: {{ .Release.Namespace }}
+spec:
+  params:
+    - {name: pr-id, value: $(extensions.pr-id)}
+    - {name: merge-commit, value: $(body.resource.lastMergeCommit.commitId)}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: release-merge
+  namespace: {{ .Release.Namespace }}
+spec:
+  params:
+    - name: pr-id
+    - name: merge-commit
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        name: release-pr-$(tt.params.pr-id)-$(tt.params.merge-commit)
+        namespace: {{ .Release.Namespace }}
+        labels:
+          customer.mofa.gov.sa/trigger: release-merge
+          app.kubernetes.io/part-of: application-release
+      spec:
+        pipelineRef:
+          name: application-release-run-workflow
+        taskRunTemplate:
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+        timeouts:
+          pipeline: 5h0m0s
+          tasks: 4h50m0s
+        params:
+          - {name: pr-id, value: $(tt.params.pr-id)}
+          - {name: merge-commit, value: $(tt.params.merge-commit)}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: release-merge
+  namespace: {{ .Release.Namespace }}
+spec:
+  serviceAccountName: release-merge-listener
+  triggers:
+    - name: approved-release-merge
+      bindings:
+        - ref: release-merge
+      template:
+        ref: release-merge
+      interceptors:
+        - ref:
+            name: cel
+          params:
+            - name: filter
+              value: >-
+                header.canonical('Authorization').compareSecret('authorization', '{{ .Values.releaseLifecycle.triggers.authSecret }}') &&
+                body.eventType == 'git.pullrequest.updated' &&
+                body.resource.status == 'completed' &&
+                body.resource.mergeStatus == 'succeeded' &&
+                body.resource.repository.remoteUrl == '{{ .Values.releasePreparation.repository }}' &&
+                body.resource.targetRefName == 'refs/heads/{{ .Values.releasePreparation.revision }}' &&
+                body.resource.sourceRefName.matches('^refs/heads/release/proposals/[a-zA-Z0-9-]{1,100}$') &&
+                body.resource.lastMergeCommit.commitId.matches('^[0-9a-f]{40}$') &&
+                string(body.resource.pullRequestId).matches('^[1-9][0-9]{0,9}$') &&
+                (!has(body.resource.forkSource) || body.resource.forkSource == null)
+            - name: overlays
+              value:
+                - key: pr-id
+                  expression: string(body.resource.pullRequestId)
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: release-merge-webhook
+  namespace: {{ .Release.Namespace }}
+spec:
+  to:
+    kind: Service
+    name: el-release-merge
+  port:
+    targetPort: http-listener
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}

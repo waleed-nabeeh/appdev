@@ -178,9 +178,11 @@ def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.A
 
 
 def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
-            expected_version=None, expected_hash=None):
+            expected_version=None, expected_hash=None, expected_merge=None):
     manifest, selected, evidence, store = approved(config, pr_id, api_factory)
     version = manifest['release']['id']
+    require(expected_merge is None or evidence['manifestCommit'] == expected_merge,
+            'Webhook merge commit differs from the approved PR')
     require(expected_version is None or (version == expected_version and fingerprint(manifest) == expected_hash),
             'Release on ocp differs from its approved manifest')
     key = 'executions/' + version + '/preprod.yaml'
@@ -222,8 +224,13 @@ def main():
     else:
         version, pr_id = os.environ.get('RELEASE_VERSION', ''), os.environ.get('PR_ID', '')
         require(bool(version) != bool(pr_id), 'Supply release-version or pr-id, not both')
-        runner = execute_version if version else execute
-        record = runner(config, version or pr_id, os.environ['RUN_ID'], os.environ['RUN_NAME'], rc.Cluster(os.environ['RUN_NAMESPACE']))
+        cluster = rc.Cluster(os.environ['RUN_NAMESPACE'])
+        if version:
+            record = execute_version(config, version, os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster)
+        else:
+            merge = os.environ.get('MERGE_COMMIT', '')
+            require(not merge or re.fullmatch(r'[0-9a-f]{40}', merge), 'Invalid webhook merge commit')
+            record = execute(config, pr_id, os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster, expected_merge=merge or None)
         Path('/tekton/results/release-version').write_text(record['approval']['releaseId'])
         Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/preprod.yaml')
         print('Approved release recorded: ' + record['approval']['releaseId'] + '; GitOps updated, Argo health not checked', flush=True)

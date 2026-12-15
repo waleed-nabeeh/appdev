@@ -126,6 +126,13 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(cluster.calls, [])
         self.assertEqual(self.refs, {})
 
+    def test_webhook_merge_mismatch_stops_before_execution_writes(self):
+        cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+        with self.assertRaisesRegex(ValueError, 'Webhook merge commit differs'):
+            life.execute(self.config, 42, EXEC, 'webhook', cluster, self.API, expected_merge='0'*40)
+        self.assertEqual(cluster.calls, [])
+        self.assertEqual(self.refs, {})
+
     def test_active_pr_self_approval_bypass_and_policy_failure_are_blocked(self):
         variants = [dict(self.pr,status='active'), dict(self.pr, completionOptions={'bypassPolicy': True}),
                     dict(self.pr, reviewers=[{'id':'author','vote':10}]),
@@ -180,7 +187,7 @@ class LifecycleTest(unittest.TestCase):
             self.assertEqual(record['deploymentHealth'],'not-checked-argo-disabled')
             self.assertEqual(len(record['changes']),3)
             self.assertTrue(any(c.get('imageDigest') for c in record['changes']))
-            self.assertEqual(life.execute(self.config,42,EXEC,'executor',cluster,self.API),record)
+            self.assertEqual(life.execute(self.config,42,EXEC,'executor',cluster,self.API,expected_merge=self.merge_commit),record)
         self.assertEqual(self.calls[0][1],'/pullrequests')
         self.assertEqual(self.calls[1][1],'/pullrequests/42')
         self.assertEqual(self.calls[2][1],'/evaluations')

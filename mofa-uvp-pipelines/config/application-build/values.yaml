@@ -271,13 +271,17 @@ releasePreparation:
   # Read the existing component selection from ocp without replacing it.
   seedTestInputs: false
 
-# Retain the older combined candidate/recovery entries for compatibility.
+# Remove the obsolete candidate/recovery entries from the active installation.
 releaseCandidate:
-  enabled: true
+  enabled: false
 
-# Prepare proposes a release; Run verifies the merged approval before execution.
+# Prepare proposes a release; the authenticated merge hook starts the approved worker.
 releaseLifecycle:
   enabled: true
+  triggers:
+    enabled: true
+    # Reuse the existing authenticated Azure webhook Secret.
+    authSecret: backend-pr-webhook-auth
 
 # Coverity source analysis for every selected catalog service. Upload needs per-service streams.
 coverity:

@@ -35,8 +35,8 @@ spec:
               uid = os.environ['RUN_ID']
               if not re.fullmatch(r'[0-9a-f-]{36}', uid):
                   raise SystemExit('Invalid launcher UID')
-              name = 'release-execute-' + uid
-              spec = {'pipelineRef': {'name': 'application-release-execute-workflow'},
+              name = 'release-run-' + uid
+              spec = {'pipelineRef': {'name': 'application-release-run-workflow'},
                       'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
                       'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': '{{ $input }}', 'value': version}]}
               resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
@@ -60,7 +60,7 @@ spec:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: release-execute
+  name: release-run
 rules:
   - apiGroups: [tekton.dev]
     resources: [pipelineruns]
@@ -72,7 +72,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: release-execute
+  name: release-run
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount.name }}
@@ -80,23 +80,18 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: release-execute
+  name: release-run
 ---
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: application-release-execute
-{{ include "release.executeEntrySpec" . }}
----
-apiVersion: tekton.dev/v1
-kind: Pipeline
-metadata:
-  name: application-release-execute-workflow
+  name: application-release-run-workflow
 spec:
   description: Verify the merged release PR, build applications from approved release revisions, reuse Foundation artifacts and record preprod GitOps outcome. No Argo sync or production writes.
   params:
     - {name: pr-id, type: string, default: ""}
     - {name: release-version, type: string, default: ""}
+    - {name: merge-commit, type: string, default: ""}
   results:
 {{- range $name := list "release-version" "execution-record" }}
     - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
@@ -107,10 +102,12 @@ spec:
       params:
         - {name: pr-id, value: $(params.pr-id)}
         - {name: release-version, value: $(params.release-version)}
+        - {name: merge-commit, value: $(params.merge-commit)}
       taskSpec:
         params:
           - {name: pr-id, type: string}
           - {name: release-version, type: string}
+          - {name: merge-commit, type: string}
         results:
 {{- range $name := list "release-version" "execution-record" }}
           - name: {{ $name }}
@@ -132,6 +129,7 @@ spec:
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: PR_ID, value: $(params.pr-id)}
               - {name: RELEASE_VERSION, value: $(params.release-version)}
+              - {name: MERGE_COMMIT, value: $(params.merge-commit)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAME, value: $(context.pipelineRun.name)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
