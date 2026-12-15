@@ -41,6 +41,10 @@ class LifecycleTest(unittest.TestCase):
                 self.api_version = version
             def call(self, method, path, body=None, query=None):
                 owner.calls.append((method, path))
+                if path == '/pullrequests':
+                    assert query['searchCriteria.sourceRefName'] == 'refs/heads/release/proposals/'+PLAN
+                    assert query['searchCriteria.targetRefName'] == 'refs/heads/ocp'
+                    return {'value': [copy.deepcopy(owner.pr)]}
                 if path.startswith('/pullrequests/'):
                     return copy.deepcopy(owner.pr)
                 if path == '/evaluations':
@@ -71,6 +75,56 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(evidence['manifestCommit'], self.merge_commit)
         self.assertEqual(evidence['manifestHash'], rp.fingerprint(manifest))
         self.assertEqual(selected['backend'], ['acl-service'])
+
+    def test_version_lookup_validates_merged_plan_and_passes_expected_identity(self):
+        with patch.object(life, 'execute', return_value={'status': 'test'}) as execute:
+            result = life.execute_version(self.config, '2.0.0-rc.1', EXEC, 'runner', object(), self.API)
+        self.assertEqual(result, {'status': 'test'})
+        self.assertEqual(execute.call_args.args[1], '42')
+        self.assertEqual(execute.call_args.kwargs['expected_version'], '2.0.0-rc.1')
+        self.assertEqual(execute.call_args.kwargs['expected_hash'], rp.fingerprint(self.manifest()))
+
+    def test_version_lookup_rejects_invalid_or_missing_version_before_execution(self):
+        for version in ['../x', '1.0.0', '01.0.0-rc.1', '2.0.0-rc.99']:
+            with self.subTest(version=version), patch.object(life, 'execute') as execute:
+                with self.assertRaises(ValueError):
+                    life.execute_version(self.config, version, EXEC, 'runner', object(), self.API)
+                execute.assert_not_called()
+
+    def test_version_execution_rejects_post_merge_manifest_edits_before_any_writes(self):
+        path = self.f.release / self.prepared['manifest-path']
+        manifest = yaml.safe_load(path.read_text())
+        manifest['release']['databaseDependency'] = True
+        path.write_text(yaml.safe_dump(manifest))
+        self.f.git(self.f.release, 'add', '.')
+        self.f.git(self.f.release, 'commit', '-qm', 'unapproved edit')
+        cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+        with self.assertRaisesRegex(ValueError, 'differs from its approved'):
+            life.execute_version(self.config, '2.0.0-rc.1', EXEC, 'runner', cluster, self.API)
+        self.assertEqual(cluster.calls, [])
+        self.assertEqual(self.refs, {})
+
+    def test_version_lookup_rejects_missing_or_ambiguous_approval(self):
+        original = self.API
+        for rows in ([], [self.pr, self.pr]):
+            class LookupAPI(original):
+                def call(inner, method, path, body=None, query=None):
+                    if path == '/pullrequests':
+                        return {'value': rows}
+                    return super().call(method, path, body, query)
+            cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+            with self.assertRaisesRegex(ValueError, 'Exactly one completed'):
+                life.execute_version(self.config, '2.0.0-rc.1', EXEC, 'runner', cluster, LookupAPI)
+            self.assertEqual(cluster.calls, [])
+            self.assertEqual(self.refs, {})
+
+    def test_version_execution_rejects_unapproved_pr_before_any_builds(self):
+        self.pr['status'] = 'active'
+        cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
+        with self.assertRaises(ValueError):
+            life.execute_version(self.config, '2.0.0-rc.1', EXEC, 'runner', cluster, self.API)
+        self.assertEqual(cluster.calls, [])
+        self.assertEqual(self.refs, {})
 
     def test_active_pr_self_approval_bypass_and_policy_failure_are_blocked(self):
         variants = [dict(self.pr,status='active'), dict(self.pr, completionOptions={'bypassPolicy': True}),
@@ -121,14 +175,15 @@ class LifecycleTest(unittest.TestCase):
         self.f.git(repo,'commit','-qm','release branch build records')
         cluster = candidate_tests.Cluster(self.fixture.saved, self.fixture.foundation)
         with patch.object(life, 'foundation_preflight', side_effect=lambda config,m: [c for c in m['changes'] if c['type']=='application-foundation']):
-            record = life.execute(self.config,42,EXEC,'executor',cluster,self.API)
+            record = life.execute_version(self.config,'2.0.0-rc.1',EXEC,'executor',cluster,self.API)
             self.assertEqual(record['status'],'gitops-updated')
             self.assertEqual(record['deploymentHealth'],'not-checked-argo-disabled')
             self.assertEqual(len(record['changes']),3)
             self.assertTrue(any(c.get('imageDigest') for c in record['changes']))
             self.assertEqual(life.execute(self.config,42,EXEC,'executor',cluster,self.API),record)
-        self.assertEqual(self.calls[0][1],'/pullrequests/42')
-        self.assertEqual(self.calls[1][1],'/evaluations')
+        self.assertEqual(self.calls[0][1],'/pullrequests')
+        self.assertEqual(self.calls[1][1],'/pullrequests/42')
+        self.assertEqual(self.calls[2][1],'/evaluations')
         self.assertTrue(self.refs)
 
     def test_foundation_reuses_approved_chart_and_rejects_digest_or_gitops_changes(self):

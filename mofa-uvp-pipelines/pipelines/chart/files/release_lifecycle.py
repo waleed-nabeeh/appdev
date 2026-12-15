@@ -153,9 +153,36 @@ def foundation_preflight(config, manifest):
     return rows
 
 
-def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure):
+def execute_version(config, version, run_id, run_name, cluster, api_factory=rp.Azure):
+    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*', version),
+            'Enter the prepared release version X.Y.Z-rc.N')
+    require(config['revision'] == 'ocp', 'Release execution reads only ocp')
+    git = rp.transport(config['repository'], config['revision'])
+    path = 'releases/' + version + '/release.yaml'
+    with tempfile.TemporaryDirectory(prefix='release-version-') as directory:
+        repo = git.checkout(Path(directory))
+        manifest = rp.read_yaml(rp.safe_path(repo, path), label='Merged release manifest')
+    require(manifest.get('release', {}).get('id') == version and
+            manifest['release'].get('workflow') == 'approval-first', 'Release is not an approval-first plan')
+    request = manifest.get('preparation', {}).get('runId', '')
+    require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', request), 'Invalid release preparation identity')
+    api = api_factory(git, config.get('apiVersion', '6.0'))
+    rows = api.call('GET', '/pullrequests', query={
+        'searchCriteria.status': 'completed',
+        'searchCriteria.sourceRefName': 'refs/heads/release/proposals/' + request,
+        'searchCriteria.targetRefName': 'refs/heads/ocp', '$top': 2}).get('value', [])
+    require(len(rows) == 1 and re.fullmatch(r'[1-9][0-9]{0,9}', str(rows[0].get('pullRequestId', ''))),
+            'Exactly one completed release approval PR is required')
+    return execute(config, str(rows[0]['pullRequestId']), run_id, run_name, cluster, api_factory,
+                   expected_version=version, expected_hash=fingerprint(manifest))
+
+
+def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
+            expected_version=None, expected_hash=None):
     manifest, selected, evidence, store = approved(config, pr_id, api_factory)
     version = manifest['release']['id']
+    require(expected_version is None or (version == expected_version and fingerprint(manifest) == expected_hash),
+            'Release on ocp differs from its approved manifest')
     key = 'executions/' + version + '/preprod.yaml'
     previous = store.read(key)
     if previous:
@@ -193,7 +220,10 @@ def main():
         for name, value in result.items():
             (Path('/tekton/results') / name).write_text(value)
     else:
-        record = execute(config, os.environ['PR_ID'], os.environ['RUN_ID'], os.environ['RUN_NAME'], rc.Cluster(os.environ['RUN_NAMESPACE']))
+        version, pr_id = os.environ.get('RELEASE_VERSION', ''), os.environ.get('PR_ID', '')
+        require(bool(version) != bool(pr_id), 'Supply release-version or pr-id, not both')
+        runner = execute_version if version else execute
+        record = runner(config, version or pr_id, os.environ['RUN_ID'], os.environ['RUN_NAME'], rc.Cluster(os.environ['RUN_NAMESPACE']))
         Path('/tekton/results/release-version').write_text(record['approval']['releaseId'])
         Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/preprod.yaml')
         print('Approved release recorded: ' + record['approval']['releaseId'] + '; GitOps updated, Argo health not checked', flush=True)

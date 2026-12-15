@@ -1,38 +1,50 @@
-## Current manual release setup
+# Current flow: Prepare, approve, Run by version
 
-Start **application-release-prepare** in `devops` with service account `pipeline`.
-No parameters, workspaces or separate Git commands are needed. It creates
-`release-inputs.yaml` directly on `UnifiedVisa-Releases/ocp`, selecting ACL backend,
-admin-portal frontend and 3scale if the file is missing. Existing valid selections
-are preserved; edit those in the release repository to change them. Results expose
-`inputs-path` and `inputs-commit`. Repeat runs do not create duplicate commits.
-Direct write permission on `ocp` is required; no force push or PR-policy bypass is used.
+Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
+`release-inputs.yaml` provides the initial selection; it is not the Run input.
 
-This input preparation does not build, reserve versions, deploy or create a PR.
-After Prepare, start **application-release-run** using service account `pipeline`.
-Enter the agreed `base-version` (for example 1.0.0 for the existing trial series).
-It captures the committed ocp inputs and selected source SHAs, starts the selected
-BE/FE/3scale pipelines, validates actual build completion, reserves the next RC,
-and commits `releases/<RC>/release.yaml` directly to ocp without a PR. Source branches
-and GitOps targets stay as configured. No manual SHA or digest is required.
-The launcher result gives the coordinator run to follow. Successful worker results
-include release-version, manifest-path and manifest-commit; PR results are empty.
-Argo sync remains disabled: completion means GitOps updated, not deployed/healthy.
-If ocp changes during builds, recording stops rather than committing stale inputs.
-Use application-release-resume with the original failed coordinator name to reuse
-existing successful child runs. It does not rerun failed child builds. Existing
-Candidate/Resume and approval execution pipelines remain installed. To restore the
-previous combined Prepare behavior, set `releasePreparation.initializeInputs=false`.
+1. Start **application-release-prepare** in devops, service account pipeline.
+   Enter the agreed product `base-version`, for example `1.0.0` for the trial.
+2. Prepare reads the selections, pins application source commits and the existing
+   published 3scale chart/configuration, reserves the next RC in versioning/master,
+   and creates `releases/<RC>/release.yaml` on a temporary proposal branch.
+   It opens an approval PR targeting ocp. It does not build or update GitOps.
+3. Review the versioned manifest, approve and merge the PR. The ocp branch requires
+   a blocking minimum-reviewer policy with at least one independent approval,
+   requester votes excluded, and votes reset when the source changes. No bypass.
+   After merge the temporary proposal branch may be deleted.
+4. Start **application-release-run** in devops, service account pipeline.
+   Enter only `release-version`, copied from Prepare, such as `1.0.0-rc.3`.
+   No workspace selection, PR number, source SHA or digest input is required.
+5. Follow its `release-execute-*` child. It finds the versioned file on ocp,
+   discovers its completed PR, checks approval/policies, and matches the file to
+   the approved source, merge commit and immutable versioning reservation before
+   any execution writes. Missing, edited, unapproved or ambiguous plans fail.
+6. BE/FE build from the approved source commits on their release branches using
+   existing checks/signing/GitOps updates. 3scale reuses and verifies the approved
+   published chart and existing configuration; it does not rebuild the chart or
+   newly deploy Foundation. Keep that baseline unchanged during this test.
+7. Read the worker results `release-version` and `execution-record`. Execution is
+   recorded in versioning/master at `releases/executions/<RC>/preprod.yaml`.
+   The approved release.yaml in ocp remains unchanged. Successful executions are
+   reused. A second execution owner is rejected while a release is claimed.
 
-The sections below describe those retained PR-based flows.
+Argo synchronization remains disabled. Success means GitOps updated and evidence
+recorded, not deployed/healthy. Unit testing remains disabled by request. This is
+still the initial normal-release trial; PROD/DR, hotfix and Foundation deployment
+acceptance remain separate work.
 
-# Current test: one Prepare, all commits automatic
+The sections below describe retained older modes, not the current shared settings.
+
+# Retained combined artifact-first trial
+
+
 
 After pulling appdev/develop and upgrading Helm with the same application-build
 values, start **application-release-prepare** with only **base-version: 1.0.0**.
 No input-file copy, local Git commit, separate validation or Execute run is needed.
 
-Current shared values enable runSelectedPipelines and seedTestInputs. Prepare uses
+That older mode requires runSelectedPipelines=true, initializeInputs=false and seedTestInputs=true. Prepare uses
 the supplied test selection: **acl-service + admin-portal + 3scale**. It:
 
 1. Reads the ocp base safely, stages the three-component test input locally and captures

@@ -265,18 +265,17 @@ foundationVersioning:
 
 releasePreparation:
   enabled: true
-  # Prepare creates/preserves release-inputs.yaml directly on UnifiedVisa-Releases/ocp.
-  initializeInputs: true
-  # Retained combined PR flow, used when initializeInputs=false.
-  runSelectedPipelines: true
-  # Include ACL/admin-portal/3scale inputs in the generated PR; no manual input commit.
-  seedTestInputs: true
+  # Prepare a versioned approval PR; Run executes only after merge.
+  initializeInputs: false
+  runSelectedPipelines: false
+  # Read the existing component selection from ocp without replacing it.
+  seedTestInputs: false
 
-# One run reads ocp selections, starts BE/FE/3scale together and proposes one release PR.
+# Retain the older combined candidate/recovery entries for compatibility.
 releaseCandidate:
   enabled: true
 
-# Keep approval-first execution installed for later; the current combined test needs no Execute run.
+# Prepare proposes a release; Run verifies the merged approval before execution.
 releaseLifecycle:
   enabled: true
 

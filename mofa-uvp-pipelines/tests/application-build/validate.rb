@@ -55,7 +55,7 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(config['scope'] == scope && config['catalog'].size == (front ? 3 : 17), 'Incorrect allowed catalog')
   check(config['fanoutPipeline'] == "application-#{scope}-build-fanout" && config['npmAuth'] == front, 'Incorrect build scope/workspaces')
   check(config['workspaceSize'] == '3Gi', 'Incorrect storage settings')
-  check(config['testsEnabled'] == true, 'Customer VM unit tests must be enabled for both scopes')
+  check(config['testsEnabled'] == false, 'Unit tests remain disabled by customer request')
   check(config['applicationNamePrefix'] == 'pre-' && config['applicationNameSuffix'] == '', 'GitOps must target pre- application names')
   gitops_apps = YAML.load_file("tests/fixtures/application-values/#{scope}-preproduction.yaml").fetch('argocd-applications').fetch('applications')
   config['catalog'].each do |service|
@@ -77,11 +77,15 @@ check(runs.size == 2, 'Expected two dispatcher TaskRun examples')
   check(fanout['tasks'].last['name'] == (versioned ? 'record-versions' : 'update-gitops'), 'Wrong final stage')
   config['catalog'].each do |service|
     name = service['name']
-    stages = %w[clone test coverity build scan gate sign]
+    stages = %w[clone] + (config['testsEnabled'] ? ['test'] : []) + %w[coverity build scan gate sign]
     lane = [versioned ? 'reserve-versions' : 'resolve-source'] + stages.map { |stage| "#{stage}-#{name}" }
     lane.each_cons(2) { |a, b| check(fanout['tasks'].find { |t| t['name'] == b }['runAfter'] == [a], 'Broken working lane') }
     unit = fanout['tasks'].find { |t| t['name'] == 'test-' + name }
-    check(unit && unit.dig('taskRef', 'name') == 'unit-test-dmz' && !unit.key?('onError'), 'VM unit tests must run and block on failure')
+    if config['testsEnabled']
+      check(unit && unit.dig('taskRef', 'name') == 'unit-test-dmz' && !unit.key?('onError'), 'Enabled VM unit tests must block on failure')
+    else
+      check(unit.nil?, 'Disabled unit testing must omit the task')
+    end
     sast = fanout['tasks'].find { |t| t['name'] == 'coverity-' + name }
     check(sast['params'].find { |p| p['name'] == 'capture-paths' }['value'] == service['paths'].join(','), 'Coverity must use each catalog service paths')
     build = fanout['tasks'].find { |t| t['name'] == 'build-' + name }

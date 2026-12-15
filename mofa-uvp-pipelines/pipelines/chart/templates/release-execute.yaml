@@ -1,3 +1,61 @@
+{{- define "release.executeEntrySpec" }}
+{{- $input := ternary "release-version" "pr-id" (.byVersion | default false) }}
+spec:
+  description: Execute an approved merged initial release PR. Launches a timed worker; verifies approval before release branches/builds and records GitOps-only completion.
+  params:
+    - name: {{ $input }}
+      type: string
+      description: {{ if .byVersion }}Prepared release version X.Y.Z-rc.N; the merged approval PR is verified automatically.{{ else }}Merged release approval PR number; exact manifest and source commits are resolved automatically.{{ end }}
+  results:
+    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+  tasks:
+    - name: launch
+      params:
+        - {name: {{ $input }}, value: $(params.{{ $input }})}
+      taskSpec:
+        params:
+          - {name: {{ $input }}, type: string}
+        results:
+          - name: pipeline-run
+        steps:
+          - name: launch
+            image: {{ .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: RELEASE_INPUT, value: $(params.{{ $input }})}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
+              - {name: RESULT, value: $(results.pipeline-run.path)}
+            script: |
+              #!/usr/bin/env python3
+              import json, os, pathlib, re, subprocess
+              version = os.environ['RELEASE_INPUT']
+              if not re.fullmatch(r'{{ if .byVersion }}(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*{{ else }}[1-9][0-9]{0,9}{{ end }}', version):
+                  raise SystemExit('Enter {{ if .byVersion }}the prepared release version X.Y.Z-rc.N{{ else }}the merged release approval PR number{{ end }}')
+              uid = os.environ['RUN_ID']
+              if not re.fullmatch(r'[0-9a-f-]{36}', uid):
+                  raise SystemExit('Invalid launcher UID')
+              name = 'release-execute-' + uid
+              spec = {'pipelineRef': {'name': 'application-release-execute-workflow'},
+                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': '{{ $input }}', 'value': version}]}
+              resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                          'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
+                                       'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
+              result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-', '-o', 'json'],
+                                      input=json.dumps(resource), text=True, capture_output=True)
+              if result.returncode:
+                  result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'get', 'pipelinerun', name, '-o', 'json'],
+                                          text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit('Could not start combined release worker; check RBAC/quota')
+              actual = json.loads(result.stdout)
+              if (actual['metadata'].get('labels', {}).get('customer.mofa.gov.sa/launcher') != uid or
+                  actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
+                  raise SystemExit('Existing worker differs from requested inputs')
+              pathlib.Path(os.environ['RESULT']).write_text(name)
+              print('Started/reused worker: ' + name + '. Follow this child through approval verification, builds and GitOps execution recording.')
+{{- end }}
 {{- if and .Values.releaseLifecycle.enabled .Values.releasePreparation.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -28,61 +86,7 @@ apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
   name: application-release-execute
-spec:
-  description: Execute an approved merged initial release PR. Launches a timed worker; verifies approval before release branches/builds and records GitOps-only completion.
-  params:
-    - name: pr-id
-      type: string
-      description: Merged release approval PR number; exact manifest and source commits are resolved automatically.
-  results:
-    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
-  tasks:
-    - name: launch
-      params:
-        - {name: pr-id, value: $(params.pr-id)}
-      taskSpec:
-        params:
-          - {name: pr-id, type: string}
-        results:
-          - name: pipeline-run
-        steps:
-          - name: launch
-            image: {{ .Values.threeScaleCi.toolsImage | quote }}
-            env:
-              - {name: PR_ID, value: $(params.pr-id)}
-              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
-              - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
-              - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
-              - {name: RESULT, value: $(results.pipeline-run.path)}
-            script: |
-              #!/usr/bin/env python3
-              import json, os, pathlib, re, subprocess
-              version = os.environ['PR_ID']
-              if not re.fullmatch(r'[1-9][0-9]{0,9}', version):
-                  raise SystemExit('Enter the merged release approval PR number')
-              uid = os.environ['RUN_ID']
-              if not re.fullmatch(r'[0-9a-f-]{36}', uid):
-                  raise SystemExit('Invalid launcher UID')
-              name = 'release-execute-' + uid
-              spec = {'pipelineRef': {'name': 'application-release-execute-workflow'},
-                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
-                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'pr-id', 'value': version}]}
-              resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
-                          'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
-                                       'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
-              result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-', '-o', 'json'],
-                                      input=json.dumps(resource), text=True, capture_output=True)
-              if result.returncode:
-                  result = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'get', 'pipelinerun', name, '-o', 'json'],
-                                          text=True, capture_output=True)
-              if result.returncode:
-                  raise SystemExit('Could not start combined release worker; check RBAC/quota')
-              actual = json.loads(result.stdout)
-              if (actual['metadata'].get('labels', {}).get('customer.mofa.gov.sa/launcher') != uid or
-                  actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
-                  raise SystemExit('Existing worker differs from requested inputs')
-              pathlib.Path(os.environ['RESULT']).write_text(name)
-              print('Started/reused worker: ' + name + '. Follow this child through approval verification, builds and GitOps execution recording.')
+{{ include "release.executeEntrySpec" . }}
 ---
 apiVersion: tekton.dev/v1
 kind: Pipeline
@@ -91,7 +95,8 @@ metadata:
 spec:
   description: Verify the merged release PR, build applications from approved release revisions, reuse Foundation artifacts and record preprod GitOps outcome. No Argo sync or production writes.
   params:
-    - {name: pr-id, type: string}
+    - {name: pr-id, type: string, default: ""}
+    - {name: release-version, type: string, default: ""}
   results:
 {{- range $name := list "release-version" "execution-record" }}
     - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
@@ -101,9 +106,11 @@ spec:
       retries: 1
       params:
         - {name: pr-id, value: $(params.pr-id)}
+        - {name: release-version, value: $(params.release-version)}
       taskSpec:
         params:
           - {name: pr-id, type: string}
+          - {name: release-version, type: string}
         results:
 {{- range $name := list "release-version" "execution-record" }}
           - name: {{ $name }}
@@ -124,6 +131,7 @@ spec:
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
               - {name: PR_ID, value: $(params.pr-id)}
+              - {name: RELEASE_VERSION, value: $(params.release-version)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAME, value: $(context.pipelineRun.name)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
@@ -145,4 +153,13 @@ spec:
               export HELM_REGISTRY_CONFIG="$auth"
               export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
               python3 /configuration/release_lifecycle.py
+{{- end }}
+
+{{- if and .Values.releaseLifecycle.enabled .Values.releasePreparation.enabled }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-run
+{{ include "release.executeEntrySpec" (dict "Values" .Values "Release" .Release "byVersion" true) }}
 {{- end }}

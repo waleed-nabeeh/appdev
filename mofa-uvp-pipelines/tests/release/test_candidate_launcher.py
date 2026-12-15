@@ -43,20 +43,19 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(spec['taskRunTemplate']['serviceAccountName'], 'pipeline')
             self.assertTrue(output.read_text().startswith('release-candidate-'))
 
-    def test_manual_launcher_selects_no_pr_worker_mode(self):
+    def test_release_version_launcher_selects_approval_worker(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'result'
             env = {item['name']: item['value'] for item in self.manual_step['env']}
-            env.update(BASE_VERSION='2.0.0', RUN_ID='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', RESULT=str(output))
+            env.update(RELEASE_INPUT='2.0.0-rc.1', RUN_ID='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', RESULT=str(output))
             requests = []
             def run(args, **kwargs):
                 requests.append(json.loads(kwargs['input']))
                 return subprocess.CompletedProcess(args, 0, kwargs['input'], '')
             with patch.dict(os.environ, env), patch.object(subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
                 exec(compile(self.manual_step['script'], '<manual-launcher>', 'exec'), {})
-            self.assertEqual(requests[0]['spec']['params'], [{'name':'base-version','value':'2.0.0'},
-                                                              {'name':'manual-release','value':'true'}])
-            self.assertTrue(output.read_text().startswith('release-candidate-'))
+            self.assertEqual(requests[0]['spec']['params'], [{'name':'release-version','value':'2.0.0-rc.1'}])
+            self.assertTrue(output.read_text().startswith('release-execute-'))
 
     def test_resume_launcher_passes_only_original_worker_name(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -47,7 +47,7 @@ candidate_after = candidate_render(true)
 candidate_before.each { |key, value| check(candidate_after[key] == value, "Candidate altered existing resource #{key}") }
 check((candidate_after.keys - candidate_before.keys).sort == [
   ['Role', 'release-candidate'], ['RoleBinding', 'release-candidate'],
-  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume'], ['Pipeline','application-release-run']].sort, 'Unexpected coordinator resources')
+  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume']].sort, 'Unexpected coordinator resources')
 entry = candidate_after.fetch(['Pipeline', 'application-release-candidate'])['spec']
 worker = candidate_after.fetch(['Pipeline', 'application-release-candidate-workflow'])['spec']
 check(entry['params'].map { |p| p['name'] } == ['base-version'] && !entry.key?('workspaces'), 'Coordinator must require only product version')
@@ -74,7 +74,7 @@ old = lifecycle_docs.call(false)
 current = lifecycle_docs.call(true)
 old.each { |key, value| check(key == ['Pipeline', 'application-release-prepare'] || current[key] == value, "Approval flow changed unrelated resource #{key}") }
 check((current.keys - old.keys).sort == [['Role','release-execute'],['RoleBinding','release-execute'],
-      ['Pipeline','application-release-execute'],['Pipeline','application-release-execute-workflow']].sort, 'Unexpected approval execution resources')
+      ['Pipeline','application-release-execute'],['Pipeline','application-release-execute-workflow'],['Pipeline','application-release-run']].sort, 'Unexpected approval execution resources')
 execute = current.fetch(['Pipeline','application-release-execute'])['spec']
 check(execute['params'].map { |p| p['name'] } == ['pr-id'] && !execute.key?('workspaces'), 'Execution must ask only for approval PR ID')
 plan_step = current.fetch(['Pipeline','application-release-prepare'])['spec']['tasks'][0]['taskSpec']['steps'][0]
@@ -91,15 +91,17 @@ output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', '
 check(status.success?, error)
 combined = YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 input_spec = combined.fetch(['Pipeline','application-release-prepare'])['spec']
-check(!input_spec.key?('params') && !input_spec.key?('workspaces'), 'Input preparation needs no manual inputs or workspaces')
-check(input_spec['results'].map { |r| r['name'] } == %w[inputs-path inputs-commit], 'Wrong input preparation results')
+check(input_spec['params'].map { |p| p['name'] } == ['base-version'] && !input_spec.key?('workspaces'), 'Prepare must take only base-version')
+check(input_spec['results'].map { |r| r['name'] }.include?('pull-request-url'), 'Prepare must return an approval PR')
 input_step = input_spec['tasks'][0]['taskSpec']['steps'][0]
-check(input_step['env'].include?({'name'=>'INITIALIZE_INPUTS','value'=>'true'}), 'Prepare must initialize inputs directly without builds/PR')
+check(input_step['env'].include?({'name'=>'RELEASE_STAGE','value'=>'plan'}) && input_step['script'].include?('/configuration/release_lifecycle.py'), 'Prepare must plan a versioned approval PR')
+run_spec = combined.fetch(['Pipeline','application-release-run'])['spec']
+check(run_spec['params'].map { |p| p['name'] } == ['release-version'] && !run_spec.key?('workspaces'), 'Run must take only the release version')
 seed = YAML.safe_load(File.read('config/release/seed/release-inputs.yaml'))
 check(seed.dig('components','backend') == {'enabled'=>true,'services'=>['acl-service']} &&
       seed.dig('components','frontend') == {'enabled'=>true,'services'=>['admin-portal']} &&
       seed.dig('components','foundation') == {'enabled'=>true,'components'=>['3scale']}, 'Wrong three-component trial selection')
-puts 'PASS: manual input preparation has no business inputs, PR or build launcher'
+puts 'PASS: Prepare creates an approval plan and Run accepts only release-version'
 config = YAML.safe_load(combined.fetch(['ConfigMap','release-prepare-config'])['data']['config.yaml'])
-check(config['seedTestInputs'] == true, 'Current Prepare must seed the test input automatically')
-puts 'PASS: retained candidate seed enabled; Prepare uses direct initialization'
+check(config['seedTestInputs'] == false, 'Preserve existing ocp selections')
+puts 'PASS: existing ocp selections remain authoritative'
