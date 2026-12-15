@@ -19,34 +19,37 @@ Use `config/application-build/values.yaml` for the MOFA installation. The chart
 name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespace
 `devops`. Keep this release name and namespace when upgrading an existing installation.
 
-## Pipelines
+## Pipeline run guide
 
-| Pipeline | Purpose |
-| --- | --- |
-| application-backend-build | Select backend services and launch their build |
-| application-backend-build-fanout | Build, scan, gate, sign and publish selected backend services |
-| application-frontend-build | Select frontend services and launch their build |
-| application-frontend-build-fanout | Build, scan, gate, sign and publish selected frontend services |
-| application-backend-promotion | Promote existing backend images to PROD or DR |
-| application-frontend-promotion | Promote existing frontend images to PROD or DR |
-| application-keycloak-build | Build, scan and sign the custom Keycloak image |
-| application-foundation-ci | Validate, package and publish a selected Foundation Helm chart |
-| application-3scale-ci | Opt-in source checks, OCI chart publication and branch-scoped 3scale GitOps updates |
-| application-release-prepare | Start the selected BE/FE/3scale combined test and propose one approval manifest |
-| application-release-candidate | Start selected BE, FE and 3scale work together from ocp inputs, then one approval PR |
-| application-release-resume | Finish a failed coordinator using its retained checkpoint and existing component runs |
-| application-release-candidate-workflow | Timed artifact-first trial worker; follow its results for the combined PR |
-| application-release-execute | Start approved release execution using the merged PR number |
-| application-release-execute-workflow | Verify approval, build approved application revisions and record preprod GitOps evidence |
+Start manual runs in OpenShift console → project **devops** → Pipelines → select
+an entry below → Start, using service account **pipeline**. Use the shared
+`config/application-build/values.yaml`. For launchers, follow the child name in the
+`pipeline-run` or `build-pipeline-run` result; launcher success confirms creation only.
 
-For the current combined test, pull/upgrade and start `application-release-prepare`
-with base-version 1.0.0. It stages acl-service, admin-portal and 3scale inputs automatically,
-runs the selected pipelines and commits the input plus combined manifest in one PR.
-No manual input commit or Execute run is needed. Versioning stays master; Argo stays off.
-See [the automatic flow and run guide](config/release/README.md).
+| Pipeline | How to run / purpose | Detailed instructions |
+| --- | --- | --- |
+| application-backend-build | Manual entry: services, source-revision=preprod, selection-mode=manual; other defaults retained | [Application builds](config/application-build/README.md#deploy-and-run) |
+| application-frontend-build | Manual entry: services, source-revision=preprod, selection-mode=manual; other defaults retained | [Application builds](config/application-build/README.md#deploy-and-run) |
+| application-backend-build-fanout | Worker created by backend entry; follow its scan/build/sign/GitOps tasks | [Application builds](config/application-build/README.md#deploy-and-run) |
+| application-frontend-build-fanout | Worker created by frontend entry; follow its scan/build/sign/GitOps tasks | [Application builds](config/application-build/README.md#deploy-and-run) |
+| application-release-prepare | Preprod: base-version; PROD: source-release-version of completed RC; target-environment selects the flow | [Release process](config/release/README.md) |
+| application-release-run | Recovery entry: exact prepared RC or dated production release-version; merged approval required | [Release recovery](config/release/README.md#release-recovery) |
+| application-release-run-workflow | Worker started by merge webhook or Run; not a separate manual release step | [Release process](config/release/README.md) |
+| application-backend-promotion | Called by approved PROD release; standalone services/target-environment/sync-argocd also supported | [Promotion](config/application-promotion/README.md) |
+| application-frontend-promotion | Called by approved PROD release; standalone services/target-environment/sync-argocd also supported | [Promotion](config/application-promotion/README.md) |
+| application-3scale-run | Manual entry: environment=preprod, source-revision=dev | [3scale](config/3scale/README.md#install-and-validate) |
+| application-3scale-ci | Worker for 3scale launcher and approved preprod release; follow its results | [3scale flow](config/3scale/README.md#flow) |
+| application-helm-chart-publish | Manual entry: source-url/revision, chart-path/version, optional values-file | [Chart publication](config/helm-chart-publish/README.md#run) |
+| application-foundation-ci | Worker created by chart publisher; validates/packages/publishes and records chart artifact | [Chart publication](config/helm-chart-publish/README.md) |
+| application-keycloak-run | Manual entry: source-revision=keycloak-custom; image-tag optional | [Keycloak](config/application-build/README.md#keycloak-and-foundation-r2-use) |
+| application-keycloak-build | Worker created by Keycloak entry; builds/scans/signs an image, without deployment | [Keycloak](config/application-build/README.md#keycloak-and-foundation-r2-use) |
+| application-coverity-server-check | Manual diagnostic: no parameters/workspaces; reads authentication and lists visible streams | [Coverity server check](config/application-build/README.md#check-the-server-and-discover-existing-streams) |
 
-The enabled catalog contains 17 backend services and 3 frontend portals. A launcher
-result identifies the child fanout run; follow that run for the actual build result.
+For a combined release, use Prepare → independently approve/merge its PR → automatic
+release worker. Preparation does not build or update GitOps. The selected components
+come from the existing `UnifiedVisa-Releases/ocp/release-inputs.yaml`.
+Old Candidate/Resume/Execute entries are not part of the installed shared configuration.
+Argo sync stays disabled; GitOps success is distinct from deployment health.
 
 ## Repository and branch configuration
 
@@ -83,10 +86,14 @@ AppProjects, destinations and named Application permissions.
 Run from the repository root after active PipelineRuns finish:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=false
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
 ```
+
+The credential override above is for offline lint only. The actual upgrade reuses
+the installed webhook Secret; normal upgrades need no password argument.
 
 Verify the installation:
 
@@ -107,7 +114,7 @@ updates already committed to the application repository.
 | Setting | Configured value |
 | --- | --- |
 | Backend/frontend unit tests | Disabled |
-| Webhook authentication | Disabled; live PR identity/conflict checks enabled |
+| Webhook authentication | Enabled for application and release hooks; live Azure checks also enforced |
 | DMZ registry TLS verification | Disabled |
 | DMZ SSH host-key policy | accept-new |
 | Keycloak policy-gate failure | Advisory |

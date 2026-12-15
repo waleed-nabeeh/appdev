@@ -100,7 +100,8 @@ and conflicting reservations are rejected rather than overwritten.
 From the repository root:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=false
 oc -n devops get tasks backend-version-reserve backend-version-complete \
   frontend-version-reserve frontend-version-complete
 ```

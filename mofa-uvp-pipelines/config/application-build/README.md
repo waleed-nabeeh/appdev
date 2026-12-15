@@ -22,7 +22,8 @@ or chart-publishing values overlay is needed.
 Image build/push and backend/frontend unit tests run on the configured DMZ VM.
 Source scanning, image security gates, signing and GitOps work remain in OpenShift.
 Both build arguments remain dev; changing source branch does not change build args.
-Unit test failures block both frontend and backend lanes.
+Unit tests are currently disabled by the shared testsEnabled flags. When enabled,
+they run on the VM and failures block both frontend and backend lanes.
 
 The backend catalog includes gateway-service, payment-service and authserver-service.
 Gateway source is under gateways/web; its GitOps keys remain pre-gateway-service,
@@ -31,7 +32,8 @@ prod-gateway-service and dr-gateway-service. Directory and Application names dif
 ## Deploy and run
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=false
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
 ```
@@ -110,7 +112,8 @@ webhook is not needed for another service in the same source repository.
 From the repository root:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=false
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
 ```
@@ -204,8 +207,9 @@ Start `application-backend-build` with a catalog selection such as
 `services: acl-service,core-service`, or `application-frontend-build` with
 `services: admin-portal,applicant-portal`. Keep their current
 preprod sources. These are normal artifact/GitOps-writing pipelines; for a combined
-release test use the existing `application-release-prepare`, base-version `1.0.0`,
-which includes both services and 3scale. No separate validation mode is introduced.
+release use [application-release-prepare](../release/README.md), target-environment
+preprod and the agreed product base-version. Selection comes from the committed release
+inputs. After approval/merge, the worker starts the selected flows.
 
 In each actual fanout run, check `coverity-<selected-service>`.
 Each stage prints a timestamped start/end and a heartbeat every 60 seconds while
@@ -361,8 +365,9 @@ same credentials in the Azure DevOps service-hook settings:
 - Username: `azure-devops`
 - Password: the supplied webhook password (stored only in the private Secret material)
 
-Apply the privately prepared `mofa-webhook-secrets.yaml` from the bastion before
-upgrading the chart. It sets the `authorization` key in backend-pr-webhook-auth and
+For initial setup, provision the application-hook Secrets through the existing
+secret-management process or the privately prepared `mofa-webhook-secrets.yaml`.
+Normal upgrades reuse installed Secrets. It sets the `authorization` key in backend-pr-webhook-auth and
 frontend-pr-webhook-auth. The listeners compare the complete Authorization header
 against those Secrets. No password is stored in this repository or tracked values.
 Keep each webhook on its existing HTTPS route and repository/target-branch filters.

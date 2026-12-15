@@ -1,8 +1,10 @@
 # 3scale Foundation pipeline
 
-`application-3scale-ci` is a manual standalone trial. Release-manifest orchestration,
-approval enforcement and Black Duck integration are separate changes. Run publication
-only from trusted source; do not expose this publishing pipeline to untrusted PRs.
+Use **application-3scale-run** for standalone validation/publication and scoped GitOps
+updates. Its worker is **application-3scale-ci**. The approved preprod release also
+starts this worker with the pinned source/artifact/configuration from its manifest;
+see [the release process](../release/README.md). Standalone publication should use
+reviewed source. Argo synchronization is currently disabled.
 
 ## Repositories and branches
 
@@ -112,10 +114,10 @@ Publishing in this configuration does not require an Application file.
 Keep the same Helm release/namespace:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml
+helm lint ./pipelines/chart -f config/application-build/values.yaml \
+  --set releaseLifecycle.triggers.credentials.create=false
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
-oc -n devops create -f config/3scale/pipelinerun.yaml
 ```
 
 For easier manual runs, open **Pipelines → application-3scale-run → Start** in
@@ -139,7 +141,8 @@ A separate validation run and manual SHA copying are not required. The launcher 
 Follow the child name in the launcher's `pipeline-run` result/logs; launcher success
 only confirms creation, not successful validation/publication. The child runs independently
 and is not cancelled by stopping the completed launcher. Existing PVC retention
-behavior is unchanged. The direct PipelineRun example remains available.
+behavior is unchanged. For a YAML-based standalone run, use `oc -n devops create -f config/3scale/pipelinerun.yaml`
+instead of starting the launcher.
 
 The example runs the full **preprod** publication flow against `ocp-preprod`.
 Validation failures block publication and GitOps updates. The underlying

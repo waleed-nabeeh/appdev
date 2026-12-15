@@ -1,8 +1,26 @@
 # PROD and separate manual DR promotion
 
 Use the existing release-pipeline/devops Helm installation with
-config/application-build/values.yaml. The two promotion pipelines expose exactly
-services, target-environment (prod or dr) and sync-argocd (false by default).
+`config/application-build/values.yaml`. For an approved combined PROD release, use
+[Release Prepare → approval/merge](../release/README.md#target-environment).
+The release worker supplies the completed preprod RC's exact artifacts automatically.
+
+For an independent manual promotion, start **application-backend-promotion** or
+**application-frontend-promotion** in devops using service account pipeline:
+
+| Input | Manual value |
+| --- | --- |
+| services | One or more comma-separated catalog services, or all |
+| target-environment | prod, or dr for a separate manual DR promotion |
+| sync-argocd | false for the current GitOps-only operation |
+| gitops-commit | Leave empty to capture current preprod GitOps, or an approved full source GitOps SHA |
+| approved-images | Leave empty for standalone use; the combined release supplies exact service=tag entries |
+| approved-digests | Leave empty for standalone use; the combined release supplies corresponding digests |
+
+Standalone runs do not independently provide the combined release's approval PR gate.
+Use the release process when that gate and immutable product-release evidence are required.
+Follow read-release-manifest → get-approved-artifacts → verify-image → update-gitops
+→ argocd-sync. Check gitops-commit and deployment-status results for completion.
 
 | Purpose | argocd branch | Backend file | Frontend file |
 | --- | --- | --- | --- |
