@@ -4,7 +4,8 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
 `release-inputs.yaml` provides the initial selection; it is not the Run input.
 
 1. Start **application-release-prepare** in devops, service account pipeline.
-   Enter the agreed product `base-version`, for example `1.0.0` for the trial.
+   It first configures/reuses the Azure release webhook from the live Route and
+   existing authentication Secret, before creating a release PR. Enter the agreed product `base-version`, for example `1.0.0` for the trial.
 2. Prepare reads the selections, pins application source commits and the existing
    published 3scale chart/configuration, reserves the next RC in versioning/master,
    and creates `releases/<RC>/release.yaml` on a temporary proposal branch.
@@ -50,7 +51,39 @@ or running checks, inspect the PR Policies tab and wait for completion. Resolve
 rejected or broken checks before execution. A notApplicable evaluation is ignored,
 while the applicable approved required reviewer policy remains mandatory.
 
-## One-time Azure service hook setup
+## Automatic webhook setup in Prepare
+
+Current shared values enable `releasePreparation.configureWebhook=true`.
+Prepare reads the admitted `release-merge-webhook` Route on Hub, discovers Azure
+project/repository IDs, and configures the release subscription automatically.
+It uses the existing Git credentials for the Azure API and reads webhook Basic
+credentials from the existing `backend-pr-webhook-auth` Secret, without logging
+or storing those credentials in Git. No extra Secret or console input is needed.
+
+The Azure account needs permission to view/create/update service-hook subscriptions.
+If denied, Prepare reports the API failure before creating a release PR. Ask the
+Azure admin to grant those permissions to the existing pipeline account. This
+setup does not alter Azure branch reviewer policies; those remain required above.
+
+An existing matching release subscription is updated using the same subscription
+ID (including enabling it and refreshing its credentials). Backend hooks and other
+projects/repositories are untouched. Duplicate release subscriptions or differently
+scoped subscriptions on the release endpoint require review rather than automatic
+deletion. Run the first setup with one Prepare at a time; subscription creation is
+not an atomic uniqueness operation in the Azure API. Deterministic worker naming
+still prevents duplicate release execution on repeated event deliveries.
+
+The script reads the server's advertised consumer authentication fields for API
+compatibility, uses REST 6.0, and keeps HTTPS certificate validation enabled. A log
+line reports `Release webhook created` or `reused/updated`, with the ID and Route.
+Successful configuration is not proof that Azure can deliver to the Route: validate
+with a real approved merge and inspect Azure Service hooks delivery history.
+
+If the team manages subscriptions separately, set
+`releasePreparation.configureWebhook=false` in the existing shared values. Then
+use the following one-time manual setup instead.
+
+## Manual webhook setup alternative
 
 After applying Helm, get the HTTPS endpoint on Hub:
 
