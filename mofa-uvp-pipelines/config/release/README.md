@@ -187,7 +187,7 @@ After pulling appdev/develop and upgrading Helm with the same application-build
 values, start **application-release-prepare** with only **base-version: 1.0.0**.
 No input-file copy, local Git commit, separate validation or Execute run is needed.
 
-That older mode requires runSelectedPipelines=true, initializeInputs=false and seedTestInputs=true. Prepare uses
+That older mode requires runSelectedPipelines=true and seedTestInputs=true. Prepare uses
 the supplied test selection: **acl-service + admin-portal + 3scale**. It:
 
 1. Reads the ocp base safely, stages the three-component test input locally and captures
@@ -461,3 +461,22 @@ start BE/FE/3scale together, then propose one combined PR after existing GitOps 
 Its manifests are marked by their existing format and are rejected by the new approval-first
 executor. Use application-release-prepare followed by application-release-execute for the
 preferred initial approval-first path. Both entries share the same input file and values.
+
+## Database dependencies
+
+Prepare reads `release.databaseDependency` from the committed release inputs. Tracked
+`.sql` or `.SQL` files in the Release repository also set this flag and are listed in
+`release.databaseScripts`. This scans tracked SQL files; it does not calculate a
+production-baseline database delta or discover application migration classes.
+
+When true, the dependency is carried into the approved manifest, preprod execution
+record and production promotion. Records state `databaseExecution: external`.
+It does not run SQL, connect to the database, wait for DBA completion, add a database
+approval gate or automatically roll back a database. Application execution continues
+through its normal approval and pipeline checks. Release management must coordinate
+the database prerequisites with the DBA team before approving/merging the applicable
+release or production promotion PR.
+
+Prepare reads the existing `release-inputs.yaml` from ocp. The initialization operation
+and its flag have been removed; a missing committed input now fails before reservation
+or proposal creation. Keep source input selection under normal repository review.

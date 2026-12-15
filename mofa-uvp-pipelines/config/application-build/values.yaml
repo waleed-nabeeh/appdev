@@ -1,5 +1,5 @@
 # Single customer configuration: one selected-lane build PipelineRun per scope.
-# Manual selection belongs in dispatcher TaskRun services; selectedServices is the allowed catalog.
+# Manual selection belongs in the dispatcher services input; selectedServices is the allowed catalog.
 # env defaults to dev; it drives CERT_KEYWORD (backend) / BUILD_ENVIRONMENT (frontend).
 ---
 images:
@@ -77,7 +77,7 @@ applicationPromotion:
     namespace: visa-argocd
     roots:
       prod: production-uvisa-root-application
-      # Assumed equivalent of the observed production root.
+      # Confirm the DR application name against the destination GitOps installation.
       dr: dr-uvisa-root-application
     rootSources:
       prod:
@@ -266,12 +266,11 @@ foundationVersioning:
 releasePreparation:
   enabled: true
   # Prepare a versioned approval PR; Run executes only after merge.
-  initializeInputs: false
   runSelectedPipelines: false
   # Read the existing component selection from ocp without replacing it.
   seedTestInputs: false
 
-# Remove the obsolete candidate/recovery entries from the active installation.
+# Artifact-first candidate orchestration is disabled.
 releaseCandidate:
   enabled: false
 

@@ -1,7 +1,7 @@
 {{- define "release.executeEntrySpec" }}
 {{- $input := ternary "release-version" "pr-id" (.byVersion | default false) }}
 spec:
-  description: Execute an approved merged initial release PR. Launches a timed worker; verifies approval before release branches/builds and records GitOps-only completion.
+  description: Execute an approved merged release PR. Launches a timed worker; verifies approval before release branches/builds and records GitOps-only completion.
   params:
     - name: {{ $input }}
       type: string

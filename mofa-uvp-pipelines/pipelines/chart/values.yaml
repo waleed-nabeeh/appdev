@@ -253,10 +253,9 @@ foundationVersioning:
   enabled: false
   directory: foundation
 
-# Initial 3scale Foundation release proposal only; no approval or deployment.
+# Release preparation creates the versioned manifest and approval PR.
 releasePreparation:
   enabled: false
-  initializeInputs: false
   runSelectedPipelines: false
   seedTestInputs: false
   repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases
@@ -269,7 +268,7 @@ releasePreparation:
 releaseCandidate:
   enabled: false
 
-# Approval-first initial release to GitOps only. Argo/production writes remain separate.
+# Approved preprod releases and production artifact promotion; Argo sync is configured separately.
 releaseLifecycle:
   enabled: false
   triggers:
@@ -282,7 +281,7 @@ releaseLifecycle:
       # Supply the complete Basic header once through --set-file; live credentials are reused on upgrades.
       authorization: ""
 
-# Coverity SAST for selected catalog services; enable after pushing the licensed image.
+# Coverity source analysis for selected catalog services.
 coverity:
   logDetail: progress
   streamLogs: false

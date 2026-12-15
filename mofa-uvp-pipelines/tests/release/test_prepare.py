@@ -100,33 +100,16 @@ class PrepareTest(unittest.TestCase):
     def prepare(self, run='run-123'):
         return rp.prepare(self.config, '2.0.0', run, self.API)
 
-    def test_initialize_inputs_commits_once_and_preserves_existing_selection(self):
-        seed = self.root / 'seed.yaml'
-        seed.write_text(yaml.safe_dump(self.inputs))
-        # Existing inputs remain byte-for-byte unchanged; no Azure API is used.
-        before = (self.release / 'release-inputs.yaml').read_bytes()
-        result = rp.initialize_inputs(self.config, seed)
-        self.assertEqual(result['inputs-commit'], self.target)
-        self.assertEqual((self.release / 'release-inputs.yaml').read_bytes(), before)
+    def test_missing_committed_inputs_fail_without_initialization_or_reservation(self):
         self.git(self.release, 'rm', 'release-inputs.yaml')
-        self.git(self.release, 'commit', '-qm', 'remove input for bootstrap')
-        result = rp.initialize_inputs(self.config, seed)
-        self.assertEqual(result['inputs-path'], 'release-inputs.yaml')
-        self.assertEqual(yaml.safe_load((self.release / 'release-inputs.yaml').read_text()), self.inputs)
-        self.assertEqual((self.release / 'README.md').read_text(), 'preserve release')
-        self.assertEqual(rp.initialize_inputs(self.config, seed), result)
+        self.git(self.release, 'commit', '-qm', 'missing release input')
+        before = self.git(self.release, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'Committed release-inputs.yaml'):
+            self.prepare()
+        self.assertEqual(self.git(self.release, 'rev-parse', 'HEAD'), before)
+        store = self.local_catalog({**self.config['foundationVersioning'], 'directory': 'releases'}, self.original_release_class)
+        self.assertIsNone(store.request('run-123'))
         self.assertEqual(self.pr_calls, [])
-
-    def test_initialize_rejects_wrong_branch_and_invalid_existing_input(self):
-        seed = self.root / 'seed.yaml'
-        seed.write_text(yaml.safe_dump(self.inputs))
-        with self.assertRaisesRegex(ValueError, 'only.*ocp'):
-            rp.initialize_inputs({**self.config, 'revision': 'master'}, seed)
-        (self.release / 'release-inputs.yaml').write_text('components: {}')
-        self.git(self.release, 'add', '.')
-        self.git(self.release, 'commit', '-qm', 'invalid input')
-        with self.assertRaises(ValueError):
-            rp.initialize_inputs(self.config, seed)
 
     def test_proposal_is_pinned_retryable_and_does_not_change_target_or_gitops(self):
         gitops_before = self.git(self.gitops, 'rev-parse', 'HEAD')
@@ -142,17 +125,6 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(manifest['release']['initialBaseline'])
         self.assertEqual((self.release / 'README.md').read_text(), 'preserve release')
         self.assertEqual(self.pr_calls[0][:2], ('refs/heads/release/proposals/run-123', 'refs/heads/ocp'))
-
-    def test_readme_only_repository_seeds_inputs_in_proposal(self):
-        self.git(self.release, 'rm', 'release-inputs.yaml')
-        self.git(self.release, 'commit', '-qm', 'README only fixture')
-        seed = self.root / 'foundation-seed.yaml'
-        seed.write_text(yaml.safe_dump(self.inputs))
-        result = rp.prepare(self.config, '2.0.0', 'seed-run', self.API, seed)
-        self.assertFalse((self.release / 'release-inputs.yaml').exists())
-        proposed = self.git(self.release, 'show', 'release/proposals/seed-run:release-inputs.yaml')
-        self.assertEqual(yaml.safe_load(proposed), self.inputs)
-        self.assertEqual(result['release-version'], '2.0.0-rc.1')
 
     def test_competing_release_reservation_gets_a_distinct_rc(self):
         config = {**self.config['foundationVersioning'], 'directory': 'releases'}

@@ -9,7 +9,7 @@ def check(ok, message)
 end
 def render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releasePreparation.enabled=#{enabled}", "--set", "releaseCandidate.enabled=false", "--set", "releaseLifecycle.enabled=false")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -38,7 +38,7 @@ puts 'PASS: opt-in release preparation, existing-resource parity, single input, 
 
 def candidate_render(enabled)
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseCandidate.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', "releaseCandidate.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -66,7 +66,7 @@ puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and e
 
 lifecycle_docs = lambda do |enabled|
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
-    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.initializeInputs=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', 'releaseLifecycle.triggers.enabled=false', '--set', "releaseLifecycle.enabled=#{enabled}")
+    '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'releasePreparation.runSelectedPipelines=false', '--set', 'releaseLifecycle.triggers.enabled=false', '--set', "releaseLifecycle.enabled=#{enabled}")
   check(status.success?, error)
   YAML.load_stream(output).compact.to_h { |d| [[d['kind'], d['metadata']['name']], d] }
 end
@@ -156,3 +156,6 @@ check(config.dig('promotion','enabled') == true, 'Existing application promotion
 end
 check(combined.fetch(['ConfigMap','release-prepare-config'])['data'].key?('release_promotion.py'), 'PROD worker code must be mounted')
 puts 'PASS: same Prepare captures source RC and reuses existing production targets'
+
+check(!File.read('pipelines/chart/templates/release-prepare.yaml').include?('initializeInputs'), 'Prepare initialization path must be removed')
+check(!File.read('pipelines/chart/values.yaml').include?('initializeInputs'), 'Remove initialization flag from chart values')
