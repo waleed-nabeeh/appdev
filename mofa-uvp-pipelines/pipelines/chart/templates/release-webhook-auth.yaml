@@ -12,9 +12,18 @@
 {{- end }}
 {{- if .Values.releaseLifecycle.triggers.credentials.password }}
 {{- $username := .Values.releaseLifecycle.triggers.credentials.username }}
-{{- $password := .Values.releaseLifecycle.triggers.credentials.password | trimSuffix "\n" | trimSuffix "\r" }}
-{{- if or (not $username) (regexMatch "[:\r\n]" $username) (not $password) (regexMatch "[\r\n]" $password) }}
-{{- fail "Webhook credentials require a username and a single-line password file" }}
+{{- $password := regexReplaceAll "[\r\n]+$" .Values.releaseLifecycle.triggers.credentials.password "" }}
+{{- if not $username }}
+{{- fail "Webhook username is empty; set releaseLifecycle.triggers.credentials.username=azure-devops" }}
+{{- end }}
+{{- if regexMatch "[:\r\n]" $username }}
+{{- fail "Webhook username must not contain a colon or line break" }}
+{{- end }}
+{{- if not $password }}
+{{- fail "Webhook password file is empty; put only the agreed password in $HOME/webhook-password" }}
+{{- end }}
+{{- if regexMatch "[\r\n]" $password }}
+{{- fail "Webhook password file contains multiple lines; put only the password in $HOME/webhook-password, without username or labels" }}
 {{- end }}
 {{- $authorization := printf "Basic %s" (printf "%s:%s" $username $password | b64enc) }}
 {{- $_ := set $data "authorization" ($authorization | b64enc) }}

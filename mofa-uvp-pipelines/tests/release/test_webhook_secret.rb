@@ -59,9 +59,12 @@ Dir.mktmpdir('release-auth-input') do |dir|
   File.write(file,"fixture-password\r\n")
   docs, _, ok = render(root,source,lookup,{},raw_flags)
   raise 'CRLF password file failed' unless ok && Base64.strict_decode64(docs[0]['data']['authorization'])==expected
+  File.write(file,"fixture-password\n\n")
+  docs, _, ok = render(root,source,lookup,{},raw_flags)
+  raise 'Trailing blank lines must not change the password' unless ok && Base64.strict_decode64(docs[0]['data']['authorization'])==expected
   File.write(file,"invalid\nsecond-line")
-  _, _, ok = render(root,source,lookup,{},raw_flags)
-  raise 'Multiline password accepted' if ok
+  _, err, ok = render(root,source,lookup,{},raw_flags)
+  raise 'Multiline password accepted or misleading error' if ok || !err.include?('password file contains multiple lines')
   File.write(file,'Bearer invalid')
   _, _, ok = render(root,source,lookup,{},flags)
   raise 'Invalid authorization accepted' if ok

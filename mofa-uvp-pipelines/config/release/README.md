@@ -71,7 +71,8 @@ helm upgrade --install release-pipeline ./pipelines/chart -n devops \
 Shared values already set `releaseLifecycle.triggers.credentials.create=true`.
 The file path is `$HOME/webhook-password` (equivalently `~/webhook-password`).
 The default username is `azure-devops`; Helm builds the Basic header automatically.
-A single trailing LF or CRLF is accepted. Multiline passwords are rejected. The
+Trailing LF/CRLF line endings are ignored. Embedded line breaks are rejected with
+a password-specific error; keep only the password in the file, without username or labels. The
 complete `credentials.authorization` header input remains supported as an alternative;
 do not supply both inputs. Do not put the password or its file in Git.
 
