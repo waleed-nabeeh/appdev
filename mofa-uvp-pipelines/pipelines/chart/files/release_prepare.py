@@ -110,7 +110,7 @@ class Azure:
         return pr['pullRequestId']
 
 
-def read_yaml(path, *, projected_root=None, label='Release input/record'):
+def read_yaml(path, *, projected_root=None, label='Release input/record', max_bytes=1024 * 1024):
     if projected_root is not None:
         # Kubelet projects ConfigMap keys through ..data symlinks. Only this trusted
         # mount may follow them, and the final target must remain inside the mount.
@@ -118,8 +118,10 @@ def read_yaml(path, *, projected_root=None, label='Release input/record'):
         resolved = path.resolve(strict=True)
         require(resolved.is_relative_to(root), 'Mounted release configuration escapes its volume')
         path = resolved
-    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1024 * 1024,
-            label + ' is missing, unsafe or exceeds 1 MiB')
+    require(path.is_file() and not path.is_symlink(), label + ' is missing or unsafe')
+    size = path.stat().st_size
+    require(size <= max_bytes, label + ' exceeds the ' + str(max_bytes // (1024 * 1024)) +
+            ' MiB size limit (' + str(size) + ' bytes)')
     value = yaml.safe_load(path.read_text())
     require(isinstance(value, dict), 'Expected a YAML mapping')
     return value

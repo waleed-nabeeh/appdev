@@ -81,7 +81,7 @@ def foundation_target(config, changes):
     with tempfile.TemporaryDirectory(prefix='release-prod-foundation-plan-') as directory:
         repo = git.checkout(Path(directory))
         for name in ('values.yaml','openapi.yaml'):
-            rp.read_yaml(rp.safe_path(repo, target['directory'] + '/' + name), label='Existing PROD ' + name)
+            rp.read_yaml(rp.safe_path(repo, target['directory'] + '/' + name), label='Existing PROD ' + name, max_bytes=16 * 1024 * 1024)
         app_path = rp.safe_path(repo, target['applicationFile'])
         app = rp.read_yaml(app_path, label='Existing PROD Argo Application')
         chart_application(app, target, rows[0])

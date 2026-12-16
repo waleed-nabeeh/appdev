@@ -228,6 +228,26 @@ class PromotionTest(unittest.TestCase):
             promotion.prepare(self.prod_config,'2.0.0-rc.1',PLAN,self.API)
         self.assertIsNone(self.store().request(PLAN))
 
+    def test_real_sized_prod_openapi_can_be_prepared_and_remains_unchanged(self):
+        directory, _, _ = self.separate_prod_target()
+        path = directory / 'openapi.yaml'
+        content = 'openapi: "' + 'x' * 4249491 + '"\n'
+        path.write_text(content)
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','real-sized production OpenAPI')
+        with self.assertRaisesRegex(ValueError,'1 MiB size limit'):
+            rp.read_yaml(path)
+        proposal = self.propose()
+        self.assertTrue(proposal['pull-request-id'])
+        self.assertEqual(path.read_text(), content)
+        with self.assertRaisesRegex(ValueError,'missing or unsafe'):
+            rp.read_yaml(directory/'absent.yaml')
+        oversized = directory/'oversized.yaml'
+        with oversized.open('wb') as stream:
+            stream.truncate(16 * 1024 * 1024 + 1)
+        with self.assertRaisesRegex(ValueError,'16 MiB size limit'):
+            rp.read_yaml(oversized,label='Existing PROD openapi.yaml',max_bytes=16 * 1024 * 1024)
+
     def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
         del self.config['promotion']['foundation']
         with self.assertRaisesRegex(ValueError, 'no implicit preprod fallback'):
