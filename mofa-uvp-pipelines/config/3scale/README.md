@@ -45,11 +45,40 @@ mapping hash for the remaining tasks. A changed mapping or conflicting source br
 fails. The selected environment also determines the source-owned build.py environment.
 The source checkout URL is checked against the resolved repository before validation.
 
-PROD is a promotion target rather than a standalone CI environment. Use
-[Release Prepare with target-environment=prod](../release/README.md#target-environment)
-and a completed product RC. The approved chart digest is verified and reused; no
-PROD source build or chart packaging/publication occurs. Direct CI environment=prod
-is rejected. DR is not enabled in the combined release flow.
+The direct CI worker application-3scale-ci rejects prod/dr. PROD uses the shared
+application-3scale-prod worker, reached through the standalone launcher or the approved
+production release. It does not rebuild or publish a chart. DR is not enabled.
+
+## Standalone PROD validation
+
+In devops, start **application-3scale-run** with service account pipeline:
+
+```text
+environment: prod
+source-revision: empty
+source-release-version: <completed preprod product RC X.Y.Z-rc.N>
+```
+
+The launcher starts **application-3scale-prod** and returns its name in pipeline-run.
+Follow that child through validate-prod to completion. No build PVC, backend or frontend
+run is started. The worker independently verifies the preprod release approval and
+successful execution, the exact published chart digest and the configured PROD values.
+It leaves PROD GitOps unchanged and records a validated result in versioning under
+`releases/component-runs/3scale/prod/<worker-UID>.yaml`.
+
+Its results are status, source-release-version, chart-version, chart-digest,
+gitops-commit and validation-record. A successful result confirms validation only;
+Argo deployment remains outside the pipeline. Source revision belongs to CI runs;
+source-release-version belongs only to PROD runs. Leave the unused input empty.
+
+The production release workflow starts **the same application-3scale-prod worker**
+alongside its selected backend/frontend promotion children. It supplies source RC,
+approved production release version and owning execution UID automatically. The worker
+revalidates the production approval and execution claim; the coordinator waits for
+its success, verifies its exact component-run evidence and records promotionRun in
+the combined execution. No additional manual 3scale run is needed for that flow.
+With an optional Git-managed Application path configured, only the approved release
+path can update its chart reference; standalone validation leaves the PROD branch unchanged.
 
 ## PROD branch prerequisites
 
@@ -198,6 +227,7 @@ service account), and use these inputs:
 ```text
 environment: preprod
 source-revision: ""
+source-release-version: empty
 ```
 
 No workspace selection is needed. The launcher binds the existing Git/registry

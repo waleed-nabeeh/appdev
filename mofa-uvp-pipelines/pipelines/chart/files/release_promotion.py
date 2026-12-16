@@ -2,7 +2,6 @@
 import copy
 import hashlib
 import importlib.util
-import json
 from pathlib import Path
 import tempfile
 from datetime import datetime, timezone
@@ -220,19 +219,69 @@ def validate(config, manifest, store):
     life.foundation_preflight(config, manifest)
 
 
+def run_foundation(config, source_version, run_id, run_name, release_version='', execution_id='', api_factory=rp.Azure):
+    require(re.fullmatch(r'[0-9a-f-]{36}',run_id), 'Invalid 3scale PROD run UID')
+    store = rp.ReleaseCatalog({**config['foundationVersioning'], 'directory':'releases'})
+    print('Validating 3scale PROD from preprod release: ' + source_version,flush=True)
+    if release_version:
+        print('Verifying production release approval and execution ownership',flush=True)
+        require(re.fullmatch(r'[0-9a-f-]{36}',execution_id), 'Approved release execution identity is required')
+        pr_id, on_branch = life.version_approval(config,release_version,api_factory)
+        manifest, selected, approval, store = life.approved(config,pr_id,api_factory)
+        require(fingerprint(manifest) == fingerprint(on_branch) and manifest['release']['workflow'] == 'promotion' and
+                manifest['promotion']['sourceRelease'] == source_version and selected['foundation'] == ['3scale'],
+                '3scale PROD inputs differ from the approved production release')
+        claim = store.read('claims/' + release_version + '/prod.yaml')
+        require(claim and claim.get('runId') == execution_id and claim.get('approval') == approval,
+                'Production release execution claim is missing or belongs to another worker')
+        validate(config,manifest,store)
+        receipt = promote_foundation(config,manifest,store,execution_id)
+    else:
+        require(not execution_id, 'execution-id requires an approved production release')
+        completed = source_record(config,source_version,api_factory)
+        rows = [c for c in completed['changes'] if c['type'] == 'application-foundation']
+        require(len(rows) == 1 and rows[0]['component'] == '3scale', 'Source release does not include 3scale')
+        target = foundation_target(config,rows)
+        manifest = {'release':{'id':source_version}, 'changes':rows,
+                    'promotion':{'foundationTarget':target}}
+        life.foundation_preflight(config,manifest)
+        # Standalone validates only, even if optional Git-managed Application updates are configured.
+        promote_foundation(config,manifest,store,run_id,write=False)
+        change = rows[0]
+        receipt = {'status':'validated','target':target,'gitopsCommit':target.get('commit',change['configuration']['commit']),
+                   **{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}}
+    change = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
+    receipt = {**{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')},
+               'gitopsCommit':receipt['target'].get('commit',change['configuration']['commit']), **receipt}
+    record = {'runId':run_id,'runName':run_name,'sourceRelease':source_version,
+              'releaseVersion':release_version,'executionId':execution_id,'status':receipt['status'],
+              'receipt':receipt}
+    key = 'component-runs/3scale/prod/' + run_id + '.yaml'
+    store.write({key:record})
+    return {'status':receipt['status'],'source-release-version':source_version,
+            'chart-version':receipt['chartVersion'],'chart-digest':receipt['chartDigest'],
+            'gitops-commit':receipt['gitopsCommit'],'validation-record':'releases/' + key}
+
+
 def child_spec(config, manifest, scope, run_id, namespace):
-    rows = [c for c in manifest['changes'] if c.get('scope') == scope]
-    require(rows and len({c['configuration']['commit'] for c in rows}) == 1, 'Promotion scope requires one pinned GitOps revision')
-    params = {'target-environment': 'prod', 'sync-argocd': 'false',
-              'services': ','.join(c['component'] for c in rows),
-              'gitops-commit': rows[0]['configuration']['commit'],
-              'approved-images': ','.join(c['component'] + '=' + c['imageTag'] for c in rows),
-              'approved-digests': ','.join(c['imageDigest'] for c in rows)}
+    if scope == 'foundation':
+        pipeline = 'application-3scale-prod'
+        params = {'source-release-version':manifest['promotion']['sourceRelease'],
+                  'release-version':manifest['release']['id'],'execution-id':run_id}
+    else:
+        pipeline = 'application-' + scope + '-promotion'
+        rows = [c for c in manifest['changes'] if c.get('scope') == scope]
+        require(rows and len({c['configuration']['commit'] for c in rows}) == 1, 'Promotion scope requires one pinned GitOps revision')
+        params = {'target-environment': 'prod', 'sync-argocd': 'false',
+                  'services': ','.join(c['component'] for c in rows),
+                  'gitops-commit': rows[0]['configuration']['commit'],
+                  'approved-images': ','.join(c['component'] + '=' + c['imageTag'] for c in rows),
+                  'approved-digests': ','.join(c['imageDigest'] for c in rows)}
     return {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
             'metadata': {'name': 'release-prod-' + scope + '-' + run_id.replace('-', '')[:20], 'namespace': namespace,
                          'labels': {'customer.mofa.gov.sa/release-run': run_id},
                          'annotations': {'customer.mofa.gov.sa/release-inputs': fingerprint(manifest)}},
-            'spec': {'pipelineRef': {'name': 'application-' + scope + '-promotion'},
+            'spec': {'pipelineRef': {'name': pipeline},
                      'taskRunTemplate': {'serviceAccountName': config['serviceAccount']},
                      'timeouts': {'pipeline': '2h0m0s'},
                      'params': [{'name': k, 'value': v} for k, v in params.items()]}}
@@ -253,7 +302,7 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
     store.write({'claims/' + version + '/prod.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
     promote_foundation(config, manifest, store, run_id, write=False)
     children = {}
-    for scope in ('backend', 'frontend'):
+    for scope in ('backend', 'frontend', 'foundation'):
         if selected[scope]:
             spec = child_spec(config, manifest, scope, run_id, cluster.namespace)
             child = cluster.create(spec)
@@ -273,6 +322,25 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
             if rc.outcome(run) == 'True':
                 result = rc.results(run)
                 params = {p['name']: p['value'] for p in spec['spec']['params']}
+                if scope == 'foundation':
+                    path = result.get('validation-record','')
+                    require(path == 'releases/component-runs/3scale/prod/' + run['metadata']['uid'] + '.yaml',
+                            '3scale PROD worker omitted its exact validation record')
+                    proof = store.read(path.removeprefix('releases/'))
+                    receipt = proof.get('receipt',{}) if proof else {}
+                    approved = next(c for c in manifest['changes'] if c['type']=='application-foundation')
+                    require(proof and proof.get('runId') == run['metadata']['uid'] and
+                            proof.get('runName') == run['metadata']['name'] and proof.get('executionId') == run_id and
+                            proof.get('sourceRelease') == params['source-release-version'] and
+                            proof.get('releaseVersion') == version and receipt.get('target') == manifest['promotion']['foundationTarget'] and
+                            receipt.get('chartVersion') == approved['chartVersion'] and receipt.get('chartDigest') == approved['chartDigest'] and
+                            result.get('chart-version') == approved['chartVersion'] and result.get('chart-digest') == approved['chartDigest'] and
+                            result.get('status') == receipt.get('status') and result.get('gitops-commit') == receipt.get('gitopsCommit') and
+                            result.get('source-release-version') == params['source-release-version'] and
+                            receipt.get('status') in ('validated','gitops-updated','approved-baseline-reused'),
+                            '3scale PROD worker result differs from its approved release')
+                    completed[scope] = {'runName':run['metadata']['name'],'runId':run['metadata']['uid'],'receipt':receipt}
+                    continue
                 require(result.get('source-commit') == params['gitops-commit'] and
                         result.get('services') == params['services'] and result.get('deployment-status') == 'gitops-updated' and
                         re.fullmatch(r'[0-9a-f]{40}', result.get('gitops-commit', '')),
@@ -280,7 +348,8 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
                 completed[scope] = {'runName': run['metadata']['name'], 'runId': run['metadata']['uid'], **result}
         if len(completed) < len(children):
             sleep(10)
-    foundation_receipt = promote_foundation(config, manifest, store, run_id)
+    foundation_run = completed.get('foundation')
+    foundation_receipt = foundation_run['receipt'] if foundation_run else None
     changes = copy.deepcopy(manifest['changes'])
     for change in changes:
         if change['type'] == 'application':
@@ -288,12 +357,28 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
         else:
             change['promotionStatus'] = foundation_receipt['status']
             change['promotion'] = foundation_receipt
+            change['promotionRun'] = {k:foundation_run[k] for k in ('runName','runId')}
     configuration_only = bool(foundation_receipt and foundation_receipt['status'] == 'validated')
     record = {'schemaVersion': 1, 'environment': 'prod',
-              'status': 'validated' if configuration_only and not completed else 'gitops-updated',
+              'status': 'validated' if configuration_only and not any(s in completed for s in ('backend','frontend')) else 'gitops-updated',
               'deploymentHealth': 'not-checked-argo-disabled', 'approval': evidence,
               'sourceRelease': manifest['promotion']['sourceRelease'], 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': changes,
               'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
     store.write({key: record})
     return record
+
+
+if __name__ == '__main__':
+    import os
+    try:
+        configuration = rp.read_yaml(Path('/configuration/config.yaml'),projected_root=Path('/configuration'))
+        result = run_foundation(configuration,os.environ['SOURCE_RELEASE_VERSION'],os.environ['RUN_ID'],
+            os.environ['RUN_NAME'],os.environ.get('RELEASE_VERSION',''),os.environ.get('EXECUTION_ID',''))
+        for name,value in result.items():
+            (Path('/tekton/results')/name).write_text(value)
+        print('3scale PROD ' + result['status'] + '; chart ' + result['chart-version'] + ' ' + result['chart-digest'],flush=True)
+    except Exception as error:
+        print('3scale PROD failed: ' + (str(error) if isinstance(error,ValueError) else
+              'check approved release, PROD configuration and repository/registry access'),flush=True)
+        raise SystemExit(1)

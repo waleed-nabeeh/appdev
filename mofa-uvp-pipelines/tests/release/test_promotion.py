@@ -16,19 +16,27 @@ EXEC = '22222222-2222-2222-2222-222222222222'
 
 class Cluster:
     namespace = 'devops'
-    def __init__(self, failed=False, wrong=False):
+    def __init__(self, failed=False, wrong=False, foundation=None):
         self.objects = {}
         self.failed, self.wrong = failed, wrong
+        self.foundation = foundation
     def create(self, resource):
         name = resource['metadata']['name']
         if name not in self.objects:
             run = copy.deepcopy(resource)
             params = {p['name']: p['value'] for p in resource['spec']['params']}
-            run['metadata']['uid'] = EXEC
-            run['status'] = {'conditions': [{'type':'Succeeded', 'status':'False' if self.failed else 'True'}],
-                'results': [{'name': k, 'value': v} for k,v in {'services':params['services'],
-                    'source-commit': 'f'*40 if self.wrong else params['gitops-commit'],
-                    'gitops-commit': 'b'*40, 'deployment-status':'gitops-updated'}.items()]}
+            is_foundation = run['spec']['pipelineRef']['name'] == 'application-3scale-prod'
+            run['metadata']['uid'] = '33333333-3333-3333-3333-333333333333' if is_foundation else EXEC
+            if is_foundation:
+                values = self.foundation(run) if self.foundation and not self.failed else {}
+                if self.wrong:
+                    values['chart-digest'] = 'sha256:'+'f'*64
+            else:
+                values = {'services':params['services'],
+                    'source-commit':'f'*40 if self.wrong else params['gitops-commit'],
+                    'gitops-commit':'b'*40,'deployment-status':'gitops-updated'}
+            run['status'] = {'conditions':[{'type':'Succeeded','status':'False' if self.failed else 'True'}],
+                             'results':[{'name':k,'value':v} for k,v in values.items()]}
             self.objects[name] = run
         return self.objects[name]
     def get(self, kind, name):
@@ -73,6 +81,13 @@ class PromotionTest(unittest.TestCase):
         self.API = API
         self.prod_config = {**self.config, 'environment': 'prod'}
 
+    def cluster(self, **kwargs):
+        def component(run):
+            params = {p['name']:p['value'] for p in run['spec']['params']}
+            return promotion.run_foundation(self.config,params['source-release-version'],run['metadata']['uid'],
+                run['metadata']['name'],params['release-version'],params['execution-id'],self.API)
+        return Cluster(foundation=component, **kwargs)
+
     def propose(self):
         result = promotion.prepare(self.prod_config, '2.0.0-rc.1', PLAN, self.API)
         self.f.git(self.f.release, 'merge', '--no-ff', 'release/proposals/'+PLAN, '-m', 'approved production')
@@ -87,13 +102,15 @@ class PromotionTest(unittest.TestCase):
     def test_prepare_and_merged_prod_use_exact_preprod_artifacts_without_builds(self):
         proposed = self.propose()
         self.assertRegex(proposed['release-version'], r'^2\.0\.0-\d{4}-\d{2}-\d{2}$')
-        cluster = Cluster()
+        cluster = self.cluster()
         record = life.execute_version(self.config, proposed['release-version'], EXEC, 'prod-executor', cluster, self.API)
         self.assertEqual(record['environment'], 'prod')
         self.assertEqual(record['sourceRelease'], '2.0.0-rc.1')
         self.assertEqual(record['deploymentHealth'], 'not-checked-argo-disabled')
-        self.assertEqual(len(cluster.objects), 2)
+        self.assertEqual(len(cluster.objects), 3)
         for child in cluster.objects.values():
+            if child['spec']['pipelineRef']['name'] == 'application-3scale-prod':
+                continue
             self.assertTrue(child['spec']['pipelineRef']['name'].endswith('-promotion'))
             params = {p['name']:p['value'] for p in child['spec']['params']}
             self.assertEqual(params['sync-argocd'], 'false')
@@ -114,7 +131,7 @@ class PromotionTest(unittest.TestCase):
         proposed = self.propose()
         for failed in (True, False):
             with self.subTest(failed=failed), self.assertRaises(ValueError):
-                life.execute(self.config, 43, EXEC, 'prod-executor', Cluster(failed=failed, wrong=not failed), self.API)
+                life.execute(self.config, 43, EXEC, 'prod-executor', self.cluster(failed=failed, wrong=not failed), self.API)
         self.assertIsNone(self.store().read('executions/'+proposed['release-version']+'/prod.yaml'))
 
     def test_changed_targets_or_artifacts_rejected_before_child_launch(self):
@@ -134,7 +151,7 @@ class PromotionTest(unittest.TestCase):
     def test_independent_prod_approval_required(self):
         self.propose()
         self.l.pr['reviewers'] = []
-        cluster = Cluster()
+        cluster = self.cluster()
         with self.assertRaisesRegex(ValueError, 'independent approving'):
             life.execute(self.config, 43, EXEC, 'prod-executor', cluster, self.API)
         self.assertEqual(cluster.objects, {})
@@ -146,7 +163,7 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(target['branch'], 'ocp-preprod')
         self.assertEqual(target['directory'], 'envs/preprod')
         self.config['promotion']['foundation'] = {**target, 'branch':'unexpected-prod'}
-        cluster = Cluster()
+        cluster = self.cluster()
         with self.assertRaisesRegex(ValueError, 'target mapping changed'):
             life.execute(self.config, 43, EXEC, 'prod-executor', cluster, self.API)
         self.assertEqual(cluster.objects, {})
@@ -178,7 +195,7 @@ class PromotionTest(unittest.TestCase):
         original = {p.name:p.read_bytes() for p in directory.iterdir()}
         preprod = self.f.git(self.f.gitops,'rev-parse','ocp-preprod')
         proposed = self.propose()
-        record = life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API)
+        record = life.execute(self.config,43,EXEC,'prod-executor',self.cluster(),self.API)
         current = yaml.safe_load(path.read_text())
         self.assertEqual(current['spec']['destination'],app['spec']['destination'])
         self.assertEqual(current['spec']['project'],app['spec']['project'])
@@ -191,7 +208,7 @@ class PromotionTest(unittest.TestCase):
         foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
         self.assertEqual(foundation['promotionStatus'],'gitops-updated')
         self.assertEqual(foundation['promotion']['target']['branch'],'prod')
-        self.assertEqual(life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API),record)
+        self.assertEqual(life.execute(self.config,43,EXEC,'prod-executor',self.cluster(),self.API),record)
 
     def test_prod_values_drift_blocks_all_child_launches(self):
         directory, _, _ = self.separate_prod_target()
@@ -199,7 +216,7 @@ class PromotionTest(unittest.TestCase):
         (directory/'values.yaml').write_text('changed: true')
         self.f.git(self.f.gitops,'add','.')
         self.f.git(self.f.gitops,'commit','-qm','changed production inputs')
-        cluster = Cluster()
+        cluster = self.cluster()
         with self.assertRaisesRegex(ValueError,'PROD environment values changed'):
             life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
         self.assertEqual(cluster.objects,{})
@@ -255,7 +272,7 @@ class PromotionTest(unittest.TestCase):
         self.config['promotion']['foundation']['applicationFile'] = ''
         before = self.f.git(self.f.gitops,'rev-parse','prod')
         self.propose()
-        record = life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API)
+        record = life.execute(self.config,43,EXEC,'prod-executor',self.cluster(),self.API)
         foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
         self.assertEqual(foundation['promotionStatus'],'validated')
         self.assertEqual(foundation['promotion']['chartDigest'],foundation['chartDigest'])
@@ -264,6 +281,37 @@ class PromotionTest(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertNotIn('applicationHash',foundation['promotion']['target'])
         self.assertNotIn('externalDeployments',record)
+
+    def test_standalone_prod_uses_same_validation_without_running_applications(self):
+        _, path, _ = self.separate_prod_target()
+        before = self.f.git(self.f.gitops,'rev-parse','prod')
+        result = promotion.run_foundation(self.config,'2.0.0-rc.1',EXEC,'standalone-prod',api_factory=self.API)
+        self.assertEqual(result['status'],'validated')
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertIn('source',yaml.safe_load(path.read_text())['spec'])
+        proof = self.store().read(result['validation-record'].removeprefix('releases/'))
+        self.assertEqual(proof['sourceRelease'],'2.0.0-rc.1')
+        self.assertEqual(proof['releaseVersion'],'')
+        self.assertEqual(proof['receipt']['target']['branch'],'prod')
+
+    def test_prod_component_requires_parent_claim_before_release_operations(self):
+        proposed = self.propose()
+        with self.assertRaisesRegex(ValueError,'execution claim is missing'):
+            promotion.run_foundation(self.config,'2.0.0-rc.1',EXEC,'unclaimed',proposed['release-version'],EXEC,self.API)
+
+    def test_release_rejects_wrong_prod_component_digest_or_validation_record(self):
+        proposed = self.propose()
+        for field, value in [('chart-digest','sha256:'+'f'*64),('validation-record','releases/component-runs/3scale/prod/wrong.yaml')]:
+            cluster = self.cluster()
+            original = cluster.foundation
+            def component(run):
+                result = original(run)
+                result[field] = value
+                return result
+            cluster.foundation = component
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,'3scale PROD worker'):
+                life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
+            self.assertIsNone(self.store().read('executions/'+proposed['release-version']+'/prod.yaml'))
 
     def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
         del self.config['promotion']['foundation']

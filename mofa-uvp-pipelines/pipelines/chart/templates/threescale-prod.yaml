@@ -1,0 +1,69 @@
+{{- if and .Values.threeScaleCi.enabled .Values.releasePreparation.enabled .Values.releaseLifecycle.enabled }}
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-3scale-prod
+spec:
+  description: Validate approved preprod 3scale artifacts and PROD configuration. Also used by the approved production release worker. Argo synchronization is disabled.
+  params:
+    - {name: source-release-version, type: string, description: Completed preprod product RC X.Y.Z-rc.N containing 3scale.}
+    - {name: release-version, type: string, default: "", description: Set by the production release coordinator.}
+    - {name: execution-id, type: string, default: "", description: Owning production release execution UID.}
+  results:
+{{- range $name := list "status" "source-release-version" "chart-version" "chart-digest" "gitops-commit" "validation-record" }}
+    - {name: {{ $name }}, value: $(tasks.validate-prod.results.{{ $name }})}
+{{- end }}
+  tasks:
+    - name: validate-prod
+      retries: 1
+      params:
+        - {name: source-release-version, value: $(params.source-release-version)}
+        - {name: release-version, value: $(params.release-version)}
+        - {name: execution-id, value: $(params.execution-id)}
+      taskSpec:
+        params:
+          - {name: source-release-version, type: string}
+          - {name: release-version, type: string}
+          - {name: execution-id, type: string}
+        results:
+{{- range $name := list "status" "source-release-version" "chart-version" "chart-digest" "gitops-commit" "validation-record" }}
+          - name: {{ $name }}
+{{- end }}
+        volumes:
+          - name: configuration
+            configMap: {name: release-prepare-config}
+          - name: git-credentials
+            secret: {secretName: git-credentials}
+          - name: registry-auth
+            secret: {secretName: registry-auth}
+        steps:
+          - name: validate-prod
+            image: {{ .Values.threeScaleCi.toolsImage | quote }}
+            env:
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              - {name: SOURCE_RELEASE_VERSION, value: $(params.source-release-version)}
+              - {name: RELEASE_VERSION, value: $(params.release-version)}
+              - {name: EXECUTION_ID, value: $(params.execution-id)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAME, value: $(context.pipelineRun.name)}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+              - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+              - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+              mkdir -p "$HOME"
+              cp -R /credentials/git/. "$HOME"/
+              chmod -R go-rwx "$HOME"
+              git config --global credential.helper store
+              auth=/credentials/registry/config.json
+              [ -s "$auth" ] || auth=/credentials/registry/.dockerconfigjson
+              test -s "$auth"
+              export HELM_REGISTRY_CONFIG="$auth"
+              export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
+              python3 /configuration/release_promotion.py
+{{- end }}
