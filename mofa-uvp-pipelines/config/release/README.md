@@ -6,8 +6,8 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
 1. Start **application-release-prepare** in devops, service account pipeline.
    Enter `target-environment: preprod` and the agreed product `base-version`,
    for example `1.0.0` for the trial.
-2. Prepare reads the selections, pins application source commits and the existing
-   published 3scale chart/configuration, reserves the next RC in versioning/master,
+2. Prepare reads the selections, pins BE/FE and 3scale source commits, the source chart
+   version and current 3scale GitOps baseline, then reserves the next RC in versioning/master,
    and creates `releases/<RC>/release.yaml` on a temporary proposal branch.
    It opens an approval PR targeting ocp. It does not build or update GitOps.
 3. Review the versioned manifest, approve and merge the PR. The ocp branch requires
@@ -21,8 +21,10 @@ Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
    Missing, edited, unapproved or mismatched plans fail before execution.
 5. BE/FE build from the approved source commits on their release branches using
    existing checks/signing/GitOps updates. 3scale CI runs from the approved source commit, runs its validation/build scripts,
-   and verifies the generated configuration against the approved file hashes. It reuses
-   the exact published chart digest and staged configuration. Argo sync stays disabled.
+   checks the approved GitOps baseline, builds and publishes the chart, then updates
+   preprod configuration. Existing chart versions are reused only when their contents match.
+   The resulting digest and configuration commit are recorded after execution. No separate
+   3scale publication is required before Prepare. Argo sync stays disabled.
 6. Read worker results `release-version` and `execution-record`. Execution is
    recorded in versioning/master at `releases/executions/<RC>/preprod.yaml`.
    The approved release.yaml in ocp remains unchanged. Successful executions are
@@ -223,13 +225,13 @@ release settings and SQL files. The [seed example](seed/release-inputs.yaml) sho
 schema; Prepare does not initialize or overwrite the committed input. Its former
 initialization operation/flag have been removed.
 
-Foundation prerequisite: publish/validate the selected 3scale chart/configuration using
-its existing pipeline first. Its component metadata remains in versioning. For this
-trial, configuration is already staged on the isolated ocp-preprod branch before the
-release plan. Execution runs pinned 3scale CI and reuses that exact staged revision/chart.
-Generated configuration must match the approved hashes; missing or mismatched approved
-charts fail without publishing a replacement. Keep that branch unwatched by live automated Argo apps.
-A changed Foundation source/configuration requires refreshing its publication and plan.
+Foundation source and GitOps access must be available to Prepare. It captures the
+3scale source commit, chart version and current preprod GitOps baseline without
+requiring a new standalone publication. After approval, execution runs the source
+validation/build scripts, publishes or safely reuses the chart and updates preprod
+configuration. Completed chart digests and configuration hashes are retained in
+versioning for PROD promotion. Existing artifact-pinned approval plans retain their
+exact replay checks. Keep pipeline-driven Argo synchronization disabled as configured.
 
 ## Argo owner wiring and remaining production work
 
@@ -241,7 +243,8 @@ not apply it. No root or live Application is modified by these release pipelines
 
 The release worker now binds the existing BE/FE promotion pipelines to a separately
 approved PROD manifest and the exact completed preprod execution evidence. Argo sync
-remains disabled. The separate 3scale PROD target updates its existing chart Application reference.
+remains disabled. The separate 3scale PROD target updates envs/prod/chart-reference.yaml
+for the external deployment process.
 Deployment health acceptance, production source tags and combined DR promotion remain
 completion items. GitOps-only success does not establish
 application deployment health.

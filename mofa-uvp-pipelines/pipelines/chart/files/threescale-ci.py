@@ -328,9 +328,9 @@ class Flow:
     def record(self):
         self.state_file.write_text(json.dumps(self.state, indent=2))
 
-    def check_approved_configuration(self, directory):
+    def check_approved_configuration(self, directory, baseline=False):
         expected = self.state.get('approvedFoundation')
-        if not expected:
+        if not expected or (expected.get('buildAfterApproval') is True and not baseline):
             return
         actual = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
                   if (directory / name).is_file() else None
@@ -384,10 +384,11 @@ class Flow:
                     (c['gitopsRepository'], c['branch'], c['valuesDirectory'], self.state['baselineCommit']),
                     '3scale GitOps baseline differs from the approved release')
             require(isinstance(target.get('files'), dict) and
-                    re.fullmatch(r'sha256:[0-9a-f]{64}', expected.get('chartDigest', '')),
+                    ((expected.get('buildAfterApproval') is True and 'chartDigest' not in expected and 'chartSource' not in expected) or
+                     re.fullmatch(r'sha256:[0-9a-f]{64}', expected.get('chartDigest', ''))),
                     'Approved 3scale configuration hashes or chart digest are missing')
             self.state['approvedFoundation'] = expected
-            self.check_approved_configuration(relative(self.gitops, c['valuesDirectory']))
+            self.check_approved_configuration(relative(self.gitops, c['valuesDirectory']), baseline=True)
         self.out.mkdir()
         old = relative(self.gitops, c["valuesDirectory"])
         baseline = self.work / "threescale-baseline"
@@ -496,7 +497,8 @@ class Flow:
                     "Chart version already exists with different content; increment Chart.yaml version")
             log = pull.stdout + pull.stderr
         else:
-            require(not self.state.get('approvedFoundation'), 'Approved 3scale chart is unavailable; release execution cannot publish a replacement')
+            require(not self.state.get('approvedFoundation') or self.state['approvedFoundation'].get('buildAfterApproval') is True,
+                    'Approved 3scale chart is unavailable; release execution cannot publish a replacement')
             # Fail closed on TLS/auth/network errors, not as if the chart did not exist.
             error = (pull.stdout + pull.stderr).lower()
             require("not found" in error or "manifest_unknown" in error or "404" in error,
@@ -504,7 +506,7 @@ class Flow:
             log = run(["helm", "push", archive, self.config["registry"]], capture=True, include_stderr=True)
         match = re.search(r"Digest:\s*(sha256:[0-9a-f]{64})", log)
         require(match, "Registry did not return an OCI digest")
-        if self.state.get('approvedFoundation'):
+        if self.state.get('approvedFoundation') and self.state['approvedFoundation'].get('buildAfterApproval') is not True:
             require(match.group(1) == self.state['approvedFoundation']['chartDigest'],
                     'OCI chart digest differs from the approved release')
         self.state["chartDigest"] = match.group(1)
@@ -543,7 +545,7 @@ class Flow:
             self.state['chartVersion'], self.state['chartDigest'])
         provenance_changed = self.catalog_enabled() and self.state.get('baselineSourceCommit') != self.state['sourceCommit']
         changed_paths = self.git("diff", "--cached", "--name-only")
-        if self.state.get('approvedFoundation'):
+        if self.state.get('approvedFoundation') and self.state['approvedFoundation'].get('buildAfterApproval') is not True:
             require(not changed_paths and not chart_changed and not provenance_changed,
                     '3scale replay would alter the approved GitOps configuration; prepare a new release')
         if changed_paths or chart_changed or provenance_changed:

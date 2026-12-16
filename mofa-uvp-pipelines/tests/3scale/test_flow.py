@@ -113,6 +113,42 @@ class FlowTest(unittest.TestCase):
                      'files':{name:hashlib.sha256((self.remote/'envs/preprod'/name).read_bytes()).hexdigest()
                               for name in ('values.yaml','openapi.yaml','vault-inventory.yaml')}}}
 
+    def test_approved_source_plan_generates_publishes_and_updates_after_approval(self):
+        approved = self.approved_input()
+        approved.pop('chartDigest')
+        approved['buildAfterApproval'] = True
+        def changed(args, **kwargs):
+            result = self.command(args, **kwargs)
+            if args[:2] == ['python3','values/tools/build.py']:
+                ci.save(self.flow.out/'values.yaml', {'newSourceOutput':True})
+            return result
+        self.runner.side_effect = changed
+        with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):
+            self.prepare()
+        original = subprocess.run
+        def missing_chart(args, **kwargs):
+            if args[:2] == ['helm','pull']:
+                return subprocess.CompletedProcess(args,1,'','404 not found')
+            return original(args, **kwargs)
+        with patch.object(subprocess,'run',side_effect=missing_chart):
+            self.flow.publish()
+        self.assertTrue(any(c[:2] == ['helm','push'] for c in self.calls))
+        self.flow.update()
+        self.assertEqual(ci.load(self.remote/'envs/preprod/values.yaml'),{'newSourceOutput':True})
+        self.assertNotEqual(self.flow.state['gitopsCommit'],approved['configuration']['commit'])
+        self.assertEqual(self.flow.state['chartDigest'],'sha256:'+'a'*64)
+
+    def test_approved_source_plan_still_rejects_changed_gitops_baseline(self):
+        approved = self.approved_input()
+        approved.pop('chartDigest')
+        approved['buildAfterApproval'] = True
+        ci.save(self.remote/'envs/preprod/values.yaml',{'moved':True})
+        self.commit_remote()
+        with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):
+            with self.assertRaisesRegex(ValueError,'baseline differs'):
+                self.prepare()
+        self.assertFalse(any(c[:2] == ['helm','push'] for c in self.calls))
+
     def test_approved_replay_checks_source_baseline_and_generated_files(self):
         approved = self.approved_input()
         with patch.dict(os.environ, {'APPROVED_FOUNDATION':json.dumps(approved)}):

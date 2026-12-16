@@ -187,7 +187,12 @@ def build_all(config, saved, run_id, cluster, sleep=time.sleep, clock=time.monot
                 values = results(run)
                 require(values.get('source-commit') == saved['sources'][scope]['commit'], 'Foundation source result differs from captured source')
                 approved = saved.get('approvedFoundation')
-                if approved:
+                if approved and approved.get('buildAfterApproval') is True:
+                    require(values.get('chart-version') == approved['chartVersion'] and
+                            re.fullmatch(r'sha256:[0-9a-f]{64}', values.get('chart-digest','')) and
+                            re.fullmatch(r'[0-9a-f]{40}', values.get('gitops-commit','')),
+                            '3scale child results differ from the approved source build plan')
+                elif approved:
                     require((values.get('chart-version'), values.get('chart-digest'), values.get('gitops-commit')) ==
                             (approved['chartVersion'], approved['chartDigest'], approved['configuration']['commit']),
                             '3scale child results differ from the approved chart/configuration')

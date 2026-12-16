@@ -30,14 +30,31 @@ def plan(config, inputs, commit, input_hash, scripts):
     require(inputs.get('release', {}).get('environment', environment) == environment,
             'Release input environment differs from target-environment; review the selection before preparing')
     selected = rc.validate_selection(config, inputs)
+    manifest = {'schemaVersion': 1, 'release': {'type': 'normal', 'initialBaseline': True,
+                'databaseDependency': inputs['release'].get('databaseDependency', False) or bool(scripts), 'databaseScripts': scripts},
+                'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': commit,
+                           'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
     if selected['foundation']:
-        foundation = {'release': inputs['release'], 'changes': [{'type': 'application-foundation', 'component': '3scale'}]}
-        manifest = rp.collect(config, foundation, commit, input_hash, scripts)
-    else:
-        manifest = {'schemaVersion': 1, 'release': {'type': 'normal', 'initialBaseline': True,
-                    'databaseDependency': inputs['release'].get('databaseDependency', False) or bool(scripts), 'databaseScripts': scripts},
-                    'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': commit,
-                               'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
+        c = config['threeScale']
+        source = rp.transport(c['sourceRepository'], c['sourceRevision'])
+        with tempfile.TemporaryDirectory(prefix='release-foundation-source-plan-') as directory:
+            repo = source.checkout(Path(directory))
+            source_commit = source.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+            chart = rp.read_yaml(rp.safe_path(repo, 'charts/threescale-crs/Chart.yaml'), label='3scale source Chart.yaml')
+        version = str(chart.get('version', ''))
+        require(chart.get('name') == 'threescale-crs' and
+                re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?', version),
+                'Source chart must be threescale-crs with an approved SemVer')
+        gitops = rp.transport(c['gitopsRepository'], c['branch'])
+        with tempfile.TemporaryDirectory(prefix='release-foundation-target-plan-') as directory:
+            repo = gitops.checkout(Path(directory))
+            target_commit = gitops.git(repo, 'rev-parse', 'HEAD').stdout.strip()
+            hashes = files(rp.safe_path(repo, c['valuesDirectory']))
+        manifest['changes'].append({'type':'application-foundation', 'component':'3scale',
+            'buildAfterApproval':True, 'chart':'threescale-crs', 'registry':c['registry'], 'chartVersion':version,
+            'source':{'repository':c['sourceRepository'], 'branch':c['sourceRevision'], 'commit':source_commit},
+            'configuration':{'repository':c['gitopsRepository'], 'branch':c['branch'], 'directory':c['valuesDirectory'],
+                             'commit':target_commit, 'files':hashes}, 'changeType':'initial'})
     manifest['release']['workflow'] = 'approval-first'
     manifest['release']['environment'] = environment
     manifest['evidence']['versioningRevision'] = config['foundationVersioning']['revision']
@@ -199,6 +216,16 @@ def foundation_preflight(config, manifest):
             require(git.git(repo, 'rev-parse', 'HEAD').stdout.strip() == target['commit'] and
                     files(rp.safe_path(repo, target['directory'])) == target['files'],
                     'Foundation GitOps changed after approval; prepare a new plan')
+        if c.get('buildAfterApproval') is True:
+            source = c.get('source', {})
+            require(manifest['release'].get('workflow') == 'approval-first' and
+                    (source.get('repository'), source.get('branch')) ==
+                    (config['threeScale']['sourceRepository'], config['threeScale']['sourceRevision']) and
+                    re.fullmatch(r'[0-9a-f]{40}', source.get('commit','')) and
+                    re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?', str(c.get('chartVersion',''))) and
+                    'chartDigest' not in c and 'chartSource' not in c,
+                    'Invalid approved 3scale source build plan')
+            continue
         with tempfile.TemporaryDirectory(prefix='release-chart-check-') as directory:
             result = subprocess.run(['helm', 'pull', c['registry'] + '/' + c['chart'], '--version', c['chartVersion'],
                                      '--destination', directory], capture_output=True, text=True, timeout=180)
@@ -277,11 +304,18 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
         manifest['inputs']['commit'], manifest['inputs']['sha256'], manifest['release'].get('databaseScripts', []), proof)
     if foundation:
         completed = next(c for c in completed_manifest['changes'] if c['type'] == 'application-foundation')
-        for field in ('chart', 'registry', 'chartVersion', 'chartDigest', 'chartSource', 'source', 'configuration'):
+        planned = foundation[0].get('buildAfterApproval') is True
+        fields = ('chart', 'registry', 'chartVersion', 'source') if planned else (
+            'chart', 'registry', 'chartVersion', 'chartDigest', 'chartSource', 'source', 'configuration')
+        for field in fields:
             require(completed[field] == foundation[0][field], 'Executed 3scale result differs from the approved manifest')
+        if planned:
+            require(all(completed['configuration'][k] == foundation[0]['configuration'][k]
+                        for k in ('repository','branch','directory')),
+                    'Executed 3scale GitOps target differs from approval')
         completed['build'] = proof['runs']['foundation']
-    # Fail closed if Foundation moved while application builds were running.
-    foundation_preflight(config, manifest)
+    # Verify the completed catalog-backed output, including current GitOps and OCI digest.
+    foundation_preflight(config, {**manifest, 'changes':completed_manifest['changes']})
     record = {'schemaVersion': 1, 'environment': environment, 'status': 'gitops-updated', 'deploymentHealth': 'not-checked-argo-disabled',
               'approval': evidence, 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': completed_manifest['changes'],

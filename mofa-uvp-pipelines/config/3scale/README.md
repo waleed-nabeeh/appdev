@@ -327,3 +327,17 @@ before; GitOps target remains `ocp-preprod`. No approved SHA or extra run is req
 Argo remains disabled. Follow the child run through `record-configuration`; launcher
 success only means creation. Recovery and repository permissions are documented in
 [Foundation records](../application-build/README-versioning.md#r2-foundation-records-10-december-2026).
+
+### 3scale in an approved preprod release
+
+Prepare captures the current source commit, source Chart.yaml version and current
+preprod GitOps baseline. The approval manifest marks this entry with
+`buildAfterApproval: true`; chart digest and generated configuration hashes are
+execution outputs, recorded in the completed release evidence. No standalone
+3scale run is required first. After PR approval/merge, the release starts 3scale CI
+with the pinned source and baseline, runs the existing validation/build scripts,
+publishes or safely reuses the chart, and updates GitOps. A changed baseline or
+a reused chart version containing different chart files stops execution. Increment
+Chart.yaml version when chart content changes. Existing artifact-pinned approved
+plans retain their original exact-digest replay checks. PROD continues promoting
+the digest from the completed preprod execution without rebuilding.

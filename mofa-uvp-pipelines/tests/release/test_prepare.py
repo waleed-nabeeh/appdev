@@ -41,6 +41,11 @@ class PrepareTest(unittest.TestCase):
         self.git(self.release, 'commit', '-qm', 'inputs')
         self.target = self.git(self.release, 'rev-parse', 'HEAD')
         self.source = self.remotes[self.urls['source']]
+        chart = self.source / 'charts/threescale-crs/Chart.yaml'
+        chart.parent.mkdir(parents=True)
+        chart.write_text('apiVersion: v2\nname: threescale-crs\nversion: 1.2.3\n')
+        self.git(self.source, 'add', '.')
+        self.git(self.source, 'commit', '-qm', 'source chart metadata')
         self.source_commit = self.git(self.source, 'rev-parse', 'HEAD')
         self.gitops = self.remotes[self.urls['gitops']]
         values = self.gitops / 'envs/preprod'

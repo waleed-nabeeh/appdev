@@ -70,6 +70,22 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(all(c['source']['commit'] == self.f.source_commit and 'imageDigest' not in c for c in apps))
         self.assertEqual(manifest['evidence']['versioningRevision'], 'master')
 
+    def test_plan_captures_new_3scale_source_without_prior_publication(self):
+        (self.f.source/'new-change.txt').write_text('new release source')
+        self.f.git(self.f.source,'add','.')
+        self.f.git(self.f.source,'commit','-qm','source ahead of publication')
+        latest = self.f.git(self.f.source,'rev-parse','HEAD')
+        before = self.f.git(self.f.gitops,'rev-parse','HEAD')
+        with patch.object(rp,'Catalog',side_effect=AssertionError('Prepare must not require old Foundation records')):
+            manifest = life.plan(self.config,self.fixture.inputs,self.f.target,'inputs-hash',[])
+        chart = next(c for c in manifest['changes'] if c['type']=='application-foundation')
+        self.assertEqual(chart['source']['commit'],latest)
+        self.assertTrue(chart['buildAfterApproval'])
+        self.assertEqual(chart['chartVersion'],'1.2.3')
+        self.assertNotIn('chartDigest',chart)
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','HEAD'),before)
+        self.assertEqual(life.foundation_preflight(self.config,manifest),[chart])
+
     def test_environment_is_approved_and_unmapped_targets_fail_before_writes(self):
         self.assertEqual(self.manifest()['release']['environment'], 'preprod')
         self.assertEqual(life.target_environment(self.config, 'preprod'), 'preprod')
@@ -256,19 +272,60 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(self.calls[2][1],'/evaluations')
         self.assertTrue(self.refs)
 
+    def test_approved_source_build_records_new_configuration_commit_and_digest(self):
+        import subprocess
+        import foundation_versioning as fv
+        self.fixture.record_applications()
+        repo = self.f.remotes[self.f.urls['versioning']]
+        for scope, uid in [('backend',candidate_tests.BACK),('frontend',candidate_tests.FRONT)]:
+            path = repo / ('environments/preprod/runs/preprod/'+scope+'-'+uid+'.yaml')
+            record = yaml.safe_load(path.read_text())
+            record['sourceRevision'] = 'release/2.0.0-rc.1'
+            path.write_text(yaml.safe_dump(record))
+        self.f.git(repo,'add','.')
+        self.f.git(repo,'commit','-qm','release build records')
+        cluster = candidate_tests.Cluster(self.fixture.saved,self.fixture.foundation)
+        create = cluster.create
+        baseline = self.f.git(self.f.gitops,'rev-parse','HEAD')
+        def build(resource):
+            if resource.get('spec',{}).get('pipelineRef',{}).get('name') == 'application-3scale-ci':
+                (self.f.gitops/'envs/preprod/values.yaml').write_text('newGeneratedConfiguration: true\n')
+                self.f.git(self.f.gitops,'add','.')
+                self.f.git(self.f.gitops,'commit','-qm','approved source-generated configuration')
+                commit = self.f.git(self.f.gitops,'rev-parse','HEAD')
+                snapshot = copy.deepcopy(self.f.snapshot)
+                snapshot['files'] = fv.files(self.f.gitops/'envs/preprod')
+                self.f.local_catalog(self.config['foundationVersioning']).write({fv.configuration_key(self.f.c,commit):snapshot})
+                self.fixture.foundation['gitops-commit'] = commit
+            return create(resource)
+        cluster.create = build
+        real = subprocess.run
+        def command(args, **kwargs):
+            if args[:2] == ['helm','pull']:
+                return subprocess.CompletedProcess(args,0,'Digest: '+self.f.artifact['digest'],'')
+            return real(args, **kwargs)
+        with patch.object(subprocess,'run',side_effect=command):
+            record = life.execute_version(self.config,'2.0.0-rc.1',EXEC,'executor',cluster,self.API)
+        chart = next(c for c in record['changes'] if c['type']=='application-foundation')
+        self.assertNotEqual(chart['configuration']['commit'],baseline)
+        self.assertEqual(chart['configuration']['commit'],self.f.git(self.f.gitops,'rev-parse','HEAD'))
+        self.assertEqual(chart['chartDigest'],self.f.artifact['digest'])
+        self.assertNotIn('buildAfterApproval',chart)
+
     def test_unapproved_foundation_outputs_cannot_complete_release(self):
         self.fixture.record_applications()
         wrong = {**self.fixture.foundation, 'chart-digest': 'sha256:'+'b'*64}
         cluster = candidate_tests.Cluster(self.fixture.saved, wrong)
         with patch.object(life, 'foundation_preflight', side_effect=lambda config,m: [c for c in m['changes'] if c['type']=='application-foundation']):
-            with self.assertRaisesRegex(ValueError, '3scale child results differ'):
+            with self.assertRaisesRegex(ValueError, 'Foundation evidence differs'):
                 life.execute_version(self.config,'2.0.0-rc.1',EXEC,'executor',cluster,self.API)
         store = self.f.local_catalog({**self.config['foundationVersioning'],'directory':'releases'}, self.f.original_release_class)
         self.assertIsNone(store.read('executions/2.0.0-rc.1/preprod.yaml'))
 
     def test_foundation_reuses_approved_chart_and_rejects_digest_or_gitops_changes(self):
         import subprocess
-        manifest = self.manifest()
+        manifest = rp.collect(self.config, {'release':self.fixture.inputs['release'],
+            'changes':[{'type':'application-foundation','component':'3scale'}]}, self.f.target, 'hash')
         chart = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
         real = subprocess.run
         digest = [chart['chartDigest']]
