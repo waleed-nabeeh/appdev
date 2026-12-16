@@ -46,7 +46,7 @@ fails. The selected environment also determines the source-owned build.py enviro
 The source checkout URL is checked against the resolved repository before validation.
 
 The direct CI worker application-3scale-ci rejects prod/dr. PROD uses the shared
-application-3scale-prod worker, reached through the standalone launcher or the approved
+application-3scale-promotion worker, reached through the standalone launcher or the approved
 production release. It does not rebuild or publish a chart. DR is not enabled.
 
 ## Standalone PROD validation
@@ -58,8 +58,8 @@ environment: prod
 source-revision: empty
 ```
 
-The launcher starts **application-3scale-prod** and returns its name in pipeline-run.
-Follow that child through validate-prod to completion. No build PVC, backend or frontend
+The launcher starts **application-3scale-promotion** and returns its name in pipeline-run.
+Follow that child through promote-3scale to completion. No build PVC, backend or frontend
 run is started. The worker independently resolves the chart from the current preprod GitOps commit
 and its completed Foundation publication/configuration records. It verifies the exact
 published chart digest and the configured PROD values. A product release manifest, RC
@@ -74,7 +74,7 @@ Argo deployment remains outside the pipeline. The manual launcher asks only for 
 revision empty for PROD. Product release references are passed internally by the release
 coordinator; they are not manual launcher inputs.
 
-The production release workflow starts **the same application-3scale-prod worker**
+The production release workflow starts **the same application-3scale-promotion worker**
 alongside its selected backend/frontend promotion children. It supplies source RC,
 approved production release version and owning execution UID automatically. The worker
 revalidates the production approval and execution claim; the coordinator waits for

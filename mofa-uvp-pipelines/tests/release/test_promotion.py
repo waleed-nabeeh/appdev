@@ -25,7 +25,7 @@ class Cluster:
         if name not in self.objects:
             run = copy.deepcopy(resource)
             params = {p['name']: p['value'] for p in resource['spec']['params']}
-            is_foundation = run['spec']['pipelineRef']['name'] == 'application-3scale-prod'
+            is_foundation = run['spec']['pipelineRef']['name'] == 'application-3scale-promotion'
             run['metadata']['uid'] = '33333333-3333-3333-3333-333333333333' if is_foundation else EXEC
             if is_foundation:
                 values = self.foundation(run) if self.foundation and not self.failed else {}
@@ -109,7 +109,7 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(record['deploymentHealth'], 'not-checked-argo-disabled')
         self.assertEqual(len(cluster.objects), 3)
         for child in cluster.objects.values():
-            if child['spec']['pipelineRef']['name'] == 'application-3scale-prod':
+            if child['spec']['pipelineRef']['name'] == 'application-3scale-promotion':
                 continue
             self.assertTrue(child['spec']['pipelineRef']['name'].endswith('-promotion'))
             params = {p['name']:p['value'] for p in child['spec']['params']}

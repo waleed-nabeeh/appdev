@@ -87,7 +87,9 @@ check(run.dig('spec', 'params').find { |p| p['name'] == 'mode' }['value'] == 'pu
 check(run.dig('spec', 'params').find { |p| p['name'] == 'source-revision' }['value'] == 'dev', 'Wrong example source branch')
 puts '3scale Helm graph, existing-resource parity, parameters, workspaces, results, RBAC and shell checks passed.'
 
-prod = index.fetch(['Pipeline','application-3scale-prod'])['spec']
+prod = index.fetch(['Pipeline','application-3scale-promotion'])['spec']
+check(prod['tasks'].map { |t| t['name'] } == ['promote-3scale'], 'Use the promotion task name in the console')
+check(prod.dig('tasks',0,'taskSpec','steps').map { |s| s['name'] } == ['promote-3scale'], 'Use the promotion step name in logs')
 check(prod.fetch('workspaces',[]).empty?, 'PROD validation must not allocate a build PVC')
 check(prod['params'].map { |p| p['name'] } == %w[source-release-version release-version execution-id], 'Unexpected PROD inputs')
 step = prod.dig('tasks',0,'taskSpec','steps',0)

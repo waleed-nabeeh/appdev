@@ -2,19 +2,19 @@
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: application-3scale-prod
+  name: application-3scale-promotion
 spec:
-  description: Validate recorded preprod 3scale artifacts and PROD configuration. Also used by the approved production release worker. Argo synchronization is disabled.
+  description: 3scale PROD promotion entry; checks recorded chart references and PROD configuration. Shared by standalone and approved release runs. Argo synchronization is disabled.
   params:
     - {name: source-release-version, type: string, default: "", description: Optional product RC; empty uses the recorded preprod chart.}
     - {name: release-version, type: string, default: "", description: Set by the production release coordinator.}
     - {name: execution-id, type: string, default: "", description: Owning production release execution UID.}
   results:
 {{- range $name := list "status" "source-release-version" "chart-version" "chart-digest" "gitops-commit" "validation-record" }}
-    - {name: {{ $name }}, value: $(tasks.validate-prod.results.{{ $name }})}
+    - {name: {{ $name }}, value: $(tasks.promote-3scale.results.{{ $name }})}
 {{- end }}
   tasks:
-    - name: validate-prod
+    - name: promote-3scale
       retries: 1
       params:
         - {name: source-release-version, value: $(params.source-release-version)}
@@ -37,7 +37,7 @@ spec:
           - name: registry-auth
             secret: {secretName: registry-auth}
         steps:
-          - name: validate-prod
+          - name: promote-3scale
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
               - {name: HOME, value: /tmp/home}

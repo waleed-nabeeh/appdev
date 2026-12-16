@@ -26,7 +26,7 @@ kind: Pipeline
 metadata:
   name: application-3scale-run
 spec:
-  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD validates the recorded preprod artifact using the shared PROD worker. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
+  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD uses the shared promotion worker for the recorded preprod artifact. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
   params:
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: "", description: Optional confirmation of the mapped source branch; leave empty for automatic selection.}
@@ -72,7 +72,7 @@ spec:
                       sys.exit('PROD worker requires release preparation and lifecycle configuration')
                   if requested:
                       sys.exit('For prod, leave source-revision empty; the recorded preprod artifact is selected automatically')
-                  pipeline, prefix = 'application-3scale-prod', 'threescale-prod-'
+                  pipeline, prefix = 'application-3scale-promotion', 'threescale-prod-'
                   params = {}
               else:
                   revision = json.loads(os.environ['SOURCE_BRANCHES']).get(environment, '')

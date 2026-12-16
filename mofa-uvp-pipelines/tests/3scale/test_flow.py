@@ -681,7 +681,7 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(args, ['oc', '-n', 'devops', 'create', '-f', '-',
                                         '-o', 'jsonpath={.metadata.name}'])
                 self.requests.append(json.loads(kwargs['input']))
-                prefix = 'threescale-prod-' if self.requests[-1]['spec']['pipelineRef']['name'] == 'application-3scale-prod' else 'threescale-ci-'
+                prefix = 'threescale-prod-' if self.requests[-1]['spec']['pipelineRef']['name'] == 'application-3scale-promotion' else 'threescale-ci-'
                 return subprocess.CompletedProcess(args, 1 if fail else 0, prefix + 'abc12', '')
             with patch.dict(os.environ, env), patch.object(subprocess, 'run', side_effect=command):
                 exec(compile(self.step['script'], '<rendered-launcher>', 'exec'), {})
@@ -715,7 +715,7 @@ class LauncherTest(unittest.TestCase):
     def test_launcher_prod_starts_shared_worker_without_build_pvc(self):
         self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':'1.0.0-rc.7'})
         child = self.requests[0]
-        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-prod')
+        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-promotion')
         self.assertNotIn('workspaces',child['spec'])
         self.assertEqual(child['spec']['params'],[])
         for invalid in ({'SOURCE_REVISION':'dev'},{'PROD_ENABLED':'false'}):
@@ -726,7 +726,7 @@ class LauncherTest(unittest.TestCase):
     def test_launcher_prod_needs_no_product_release(self):
         self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':''})
         child = self.requests[0]
-        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-prod')
+        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-promotion')
         self.assertEqual(child['spec']['params'],[])
         self.assertNotIn('source-release-version',[p['name'] for p in self.pipeline['spec']['params']])
         self.assertNotIn('workspaces',child['spec'])
