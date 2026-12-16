@@ -37,7 +37,7 @@ an entry below → Start, using service account **pipeline**. Use the shared
 | application-release-run-workflow | Worker started by merge webhook or Run; not a separate manual release step | [Release process](config/release/README.md) |
 | application-backend-promotion | Called by approved PROD release; standalone services/target-environment/sync-argocd also supported | [Promotion](config/application-promotion/README.md) |
 | application-frontend-promotion | Called by approved PROD release; standalone services/target-environment/sync-argocd also supported | [Promotion](config/application-promotion/README.md) |
-| application-3scale-run | Manual entry: environment=preprod, source-revision=dev | [3scale](config/3scale/README.md#install-and-validate) |
+| application-3scale-run | Manual entry: environment=preprod; source-revision empty selects the mapped branch | [3scale](config/3scale/README.md#install-and-validate) |
 | application-3scale-ci | Worker for 3scale launcher and approved preprod release; follow its results | [3scale flow](config/3scale/README.md#flow) |
 | application-helm-chart-publish | Manual entry: source-url/revision, chart-path/version, optional values-file | [Chart publication](config/helm-chart-publish/README.md#run) |
 | application-foundation-ci | Worker created by chart publisher; validates/packages/publishes and records chart artifact | [Chart publication](config/helm-chart-publish/README.md) |

@@ -60,6 +60,8 @@ class PromotionTest(unittest.TestCase):
         self.config['promotion'] = {'enabled': True, 'applications': {scope: {
             'repository': self.f.urls['gitops'], 'branch':'production', 'file':'production/'+scope+'.yaml',
             'sourceRevision':'ocp-preprod', 'sourceFile':scope+'.yaml', 'applicationPrefix':'prod-'} for scope in ('backend','frontend')}}
+        self.config['promotion']['foundation'] = {'reuseEnvironment':'preprod','repository':self.f.urls['gitops'],
+            'branch':'ocp-preprod','directory':'envs/preprod'}
         owner = self
         class API(self.l.API):
             def call(self, method, path, body=None, query=None):
@@ -136,6 +138,101 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'independent approving'):
             life.execute(self.config, 43, EXEC, 'prod-executor', cluster, self.API)
         self.assertEqual(cluster.objects, {})
+
+    def test_prod_foundation_mapping_is_pinned_and_mismatch_fails_before_children(self):
+        proposed = self.propose()
+        manifest, _, _, store = life.approved(self.config, 43, self.API)
+        target = manifest['promotion']['foundationTarget']
+        self.assertEqual(target['branch'], 'ocp-preprod')
+        self.assertEqual(target['directory'], 'envs/preprod')
+        self.config['promotion']['foundation'] = {**target, 'branch':'unexpected-prod'}
+        cluster = Cluster()
+        with self.assertRaisesRegex(ValueError, 'target mapping changed'):
+            life.execute(self.config, 43, EXEC, 'prod-executor', cluster, self.API)
+        self.assertEqual(cluster.objects, {})
+
+    def separate_prod_target(self):
+        gitops = self.f.gitops
+        self.f.git(gitops,'checkout','-b','prod')
+        directory = gitops / 'envs/prod'
+        directory.mkdir(parents=True)
+        for name in ('values.yaml','openapi.yaml','vault-inventory.yaml'):
+            (directory/name).write_text(yaml.safe_dump({'environment':'prod','preserve':name}))
+        app = {'apiVersion':'argoproj.io/v1alpha1','kind':'Application',
+            'metadata':{'name':'mofa-3scale-prod','namespace':'visa-argocd'},
+            'spec':{'project':'production','destination':{'server':'https://prod.invalid','namespace':'prod-3scale'},
+                'source':{'repoURL':self.f.urls['gitops'],'targetRevision':'prod','path':'charts/threescale-crs',
+                    'helm':{'releaseName':'mofa-3scale-prod','valueFiles':['../../envs/prod/values.yaml','../../envs/prod/openapi.yaml']}},
+                'syncPolicy':{'syncOptions':['PruneLast=true']}}}
+        path = gitops / 'applications/3scale-prod.yaml'
+        path.parent.mkdir()
+        path.write_text(yaml.safe_dump(app))
+        self.f.git(gitops,'add','.')
+        self.f.git(gitops,'commit','-qm','existing production configuration')
+        self.config['promotion']['foundation'] = {'reuseEnvironment':'','repository':self.f.urls['gitops'],
+            'branch':'prod','directory':'envs/prod','applicationFile':'applications/3scale-prod.yaml'}
+        return directory, path, app
+
+    def test_separate_prod_promotes_chart_only_preserving_values_and_preprod_branch(self):
+        directory, path, app = self.separate_prod_target()
+        original = {p.name:p.read_bytes() for p in directory.iterdir()}
+        preprod = self.f.git(self.f.gitops,'rev-parse','ocp-preprod')
+        proposed = self.propose()
+        record = life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API)
+        current = yaml.safe_load(path.read_text())
+        self.assertEqual(current['spec']['destination'],app['spec']['destination'])
+        self.assertEqual(current['spec']['project'],app['spec']['project'])
+        self.assertEqual(current['spec']['syncPolicy'],app['spec']['syncPolicy'])
+        self.assertEqual(current['spec']['sources'][0]['chart'],'threescale-crs')
+        self.assertEqual(current['spec']['sources'][0]['targetRevision'],'1.2.3')
+        self.assertEqual(current['spec']['sources'][1]['targetRevision'],'prod')
+        self.assertEqual({p.name:p.read_bytes() for p in directory.iterdir()},original)
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','ocp-preprod'),preprod)
+        foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
+        self.assertEqual(foundation['promotionStatus'],'gitops-updated')
+        self.assertEqual(foundation['promotion']['target']['branch'],'prod')
+        self.assertEqual(life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API),record)
+
+    def test_prod_values_drift_blocks_all_child_launches(self):
+        directory, _, _ = self.separate_prod_target()
+        self.propose()
+        (directory/'values.yaml').write_text('changed: true')
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','changed production inputs')
+        cluster = Cluster()
+        with self.assertRaisesRegex(ValueError,'PROD environment values changed'):
+            life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
+        self.assertEqual(cluster.objects,{})
+
+    def test_prod_push_receipt_interruption_recovers_without_second_commit(self):
+        self.separate_prod_target()
+        self.propose()
+        manifest, _, _, store = life.approved(self.config,43,self.API)
+        original = store.write
+        def interrupt(records):
+            if any(k.startswith('foundation-promotions/') for k in records):
+                raise ValueError('interrupted after production push')
+            return original(records)
+        with patch.object(store,'write',side_effect=interrupt), self.assertRaisesRegex(ValueError,'interrupted'):
+            promotion.promote_foundation(self.config,manifest,store,EXEC)
+        head = self.f.git(self.f.gitops,'rev-parse','prod')
+        receipt = promotion.promote_foundation(self.config,manifest,store,EXEC)
+        self.assertEqual(receipt['gitopsCommit'],head)
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),head)
+
+    def test_separate_prod_requires_application_before_preparing_a_pr(self):
+        _, path, _ = self.separate_prod_target()
+        self.f.git(self.f.gitops,'rm',str(path.relative_to(self.f.gitops)))
+        self.f.git(self.f.gitops,'commit','-qm','missing production Application')
+        with self.assertRaisesRegex(ValueError,'Existing PROD Argo Application'):
+            promotion.prepare(self.prod_config,'2.0.0-rc.1',PLAN,self.API)
+        self.assertIsNone(self.store().request(PLAN))
+
+    def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
+        del self.config['promotion']['foundation']
+        with self.assertRaisesRegex(ValueError, 'no implicit preprod fallback'):
+            promotion.prepare(self.prod_config,'2.0.0-rc.1',PLAN,self.API)
+        self.assertIsNone(self.store().request(PLAN))
 
     def test_preprod_inputs_and_prod_are_separate(self):
         self.assertEqual(life.target_environment(self.config, 'preprod'), 'preprod')

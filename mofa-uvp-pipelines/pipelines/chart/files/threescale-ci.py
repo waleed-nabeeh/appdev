@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build 3scale configuration with its source-owned checks and publish a pinned OCI chart."""
 import argparse
+import copy
 import base64
 import json
 import hashlib
@@ -89,6 +90,31 @@ def basic_git_env(url, fields, environment):
     return env
 
 
+def environment_config(config, environment, requested_revision=''):
+    require(environment not in ('prod', 'dr') and environment in config.get('environments', {}), 'Environment is not configured for 3scale CI; PROD uses approved release promotion')
+    target = config['environments'][environment]
+    revision = target.get('sourceRevision', config.get('sourceRevision', ''))
+    require(isinstance(revision, str) and revision and not revision.startswith('-') and revision != 'HEAD' and '@{' not in revision,
+            'Configure a source branch for this environment')
+    require(not requested_revision or requested_revision == revision,
+            'Source revision differs from the configured environment branch')
+    for branch in (revision, target.get('branch', '')):
+        require(isinstance(branch, str) and branch, 'Configure both source and GitOps branches for this environment')
+        result = subprocess.run(['git', 'check-ref-format', '--branch', branch], capture_output=True)
+        require(result.returncode == 0, 'Environment contains an invalid source or GitOps branch')
+    directory = target.get('valuesDirectory', '')
+    require(isinstance(directory, str) and directory and not Path(directory).is_absolute() and
+            '..' not in Path(directory).parts, 'Invalid environment values directory')
+    selected = {**{k:v for k,v in config.items() if k not in ('environments', 'promotionTargets')},
+                **target, 'sourceRevision': revision, 'environment': environment}
+    require(selected['registry'].startswith('oci://'), 'registry must start with oci://')
+    return selected
+
+
+def mapping_hash(config):
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 def sources(config, version):
     return [
         {"repoURL": config["registry"].removeprefix("oci://"),
@@ -100,6 +126,45 @@ def sources(config, version):
     ]
 
 
+def application_for_chart(app, c, version):
+    app = copy.deepcopy(app)
+    require(app.get("kind") == "Application" and app.get("apiVersion") == "argoproj.io/v1alpha1",
+            "applicationFile must contain exactly one Argo CD Application")
+    require(app["metadata"]["name"] == c["applicationName"] and
+            app["metadata"]["namespace"] == c["argocdNamespace"], "Argo Application identity mismatch")
+    spec = app["spec"]
+    require(spec.get("project") and spec.get("destination"), "Incomplete existing Argo Application")
+    existing = spec.get("sources") or [spec.get("source", {})]
+    require(any(s.get("repoURL") == c["gitopsRepository"] and
+                s.get("targetRevision") == c["branch"] for s in existing),
+            "Application does not track the selected GitOps repository/branch")
+    legacy = len(existing) == 1 and existing[0].get('repoURL') == c['gitopsRepository'] and existing[0].get('path') == 'charts/threescale-crs'
+    oci = (len(existing) == 2 and
+           existing[0].get('repoURL') == c['registry'].removeprefix('oci://') and
+           existing[0].get('chart') == 'threescale-crs' and
+           not existing[0].get('path') and
+           existing[1] == {'repoURL': c['gitopsRepository'], 'targetRevision': c['branch'], 'ref': 'values'})
+    require(legacy or oci, 'Application source layout differs from the expected 3scale chart and values repository')
+    old_helm = next((s.get("helm", {}) for s in existing if s.get("path") or s.get("chart")), {})
+    require(not (set(old_helm) - {"releaseName", "valueFiles"}),
+            "Application has Helm overrides; review them before the OCI transition")
+    require(old_helm.get("releaseName", c["releaseName"]) == c["releaseName"],
+            "Configured Helm release name differs from existing Application")
+    expected_values = (sources(c, version)[0]['helm']['valueFiles'] if oci else
+                       [f'../../{c["valuesDirectory"]}/values.yaml', f'../../{c["valuesDirectory"]}/openapi.yaml'])
+    require(old_helm.get('valueFiles', []) == expected_values,
+            'Application values files differ from the validated environment inputs; review before migration')
+    require(not spec.get("syncPolicy", {}).get("automated") or
+            spec["syncPolicy"]["automated"].get("enabled") is False,
+            "Disable automatic synchronization before the approved chart update")
+    require(spec.get("syncPolicy", {}).get("automated") != {},
+            "Disable automatic synchronization before the approved chart update")
+    spec.pop("source", None)
+    spec["sources"] = sources(c, version)
+    # Preserve project, destination, policy, annotations and all unrelated settings.
+    return app
+
+
 class Flow:
     def __init__(self, config, workspace):
         self.config = config
@@ -109,6 +174,10 @@ class Flow:
         self.out = self.work / "threescale-output"
         self.state_file = self.work / "threescale-state.json"
         self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        identity = mapping_hash(config)
+        require(not self.state.get('mappingHash') or self.state['mappingHash'] == identity,
+                '3scale environment mapping changed during the run; start a fresh run')
+        self.state['mappingHash'] = identity
 
     def git_command(self, *args):
         opts = ["-c", "core.hooksPath=/dev/null",
@@ -382,41 +451,7 @@ class Flow:
             require(app_path, "Configure the existing Argo Application file in the GitOps branch before publishing")
         if app_path:
             app = load(relative(self.gitops, app_path))
-            require(app.get("kind") == "Application" and app.get("apiVersion") == "argoproj.io/v1alpha1",
-                    "applicationFile must contain exactly one Argo CD Application")
-            require(app["metadata"]["name"] == c["applicationName"] and
-                    app["metadata"]["namespace"] == c["argocdNamespace"], "Argo Application identity mismatch")
-            spec = app["spec"]
-            require(spec.get("project") and spec.get("destination"), "Incomplete existing Argo Application")
-            existing = spec.get("sources") or [spec.get("source", {})]
-            require(any(s.get("repoURL") == c["gitopsRepository"] and
-                        s.get("targetRevision") == c["branch"] for s in existing),
-                    "Application does not track the selected GitOps repository/branch")
-            legacy = len(existing) == 1 and existing[0].get('repoURL') == c['gitopsRepository'] and existing[0].get('path') == 'charts/threescale-crs'
-            oci = (len(existing) == 2 and
-                   existing[0].get('repoURL') == c['registry'].removeprefix('oci://') and
-                   existing[0].get('chart') == 'threescale-crs' and
-                   not existing[0].get('path') and
-                   existing[1] == {'repoURL': c['gitopsRepository'], 'targetRevision': c['branch'], 'ref': 'values'})
-            require(legacy or oci, 'Application source layout differs from the expected 3scale chart and values repository')
-            old_helm = next((s.get("helm", {}) for s in existing if s.get("path") or s.get("chart")), {})
-            require(not (set(old_helm) - {"releaseName", "valueFiles"}),
-                    "Application has Helm overrides; review them before the OCI transition")
-            require(old_helm.get("releaseName", c["releaseName"]) == c["releaseName"],
-                    "Configured Helm release name differs from existing Application")
-            expected_values = (sources(c, version)[0]['helm']['valueFiles'] if oci else
-                               [f'../../{c["valuesDirectory"]}/values.yaml', f'../../{c["valuesDirectory"]}/openapi.yaml'])
-            require(old_helm.get('valueFiles', []) == expected_values,
-                    'Application values files differ from the validated environment inputs; review before migration')
-            require(not spec.get("syncPolicy", {}).get("automated") or
-                    spec["syncPolicy"]["automated"].get("enabled") is False,
-                    "Disable automatic synchronization before the trial publication")
-            require(spec.get("syncPolicy", {}).get("automated") != {},
-                    "Disable automatic synchronization before the trial publication")
-            spec.pop("source", None)
-            spec["sources"] = sources(c, version)
-            # Preserve project, destination, policy, annotations and all unrelated settings.
-            self.state["application"] = app
+            self.state["application"] = application_for_chart(app, c, version)
         self.record()
         print(f"Validated {c['environment']}; source {self.state['sourceCommit']}; chart {version}")
 
@@ -561,15 +596,29 @@ class Flow:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=["prepare", "publish", "record_chart", "update", "record_configuration", "sync"])
+    parser.add_argument("stage", choices=["resolve", "prepare", "publish", "record_chart", "update", "record_configuration", "sync"])
     parser.add_argument("--config", required=True)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--results-directory", default="/tekton/results")
     args = parser.parse_args()
     config = load(args.config)
     env = os.environ.get("TARGET_ENVIRONMENT", "preprod")
-    require(env in config["environments"], "Environment is not configured")
-    selected = {**config, **config["environments"][env], "environment": env}
-    require(selected["registry"].startswith("oci://"), "registry must start with oci://")
+    selected = environment_config(config, env, os.environ.get('SOURCE_REVISION', ''))
+    identity = mapping_hash(selected)
+    if args.stage == 'resolve':
+        output = Path(args.results_directory)
+        output.mkdir(parents=True, exist_ok=True)
+        for name, value in {'source-revision': selected['sourceRevision'], 'mapping-hash': identity}.items():
+            (output / name).write_text(value)
+        print('3scale environment: ' + env, flush=True)
+        print('Source: ' + selected['sourceRepository'] + ' / ' + selected['sourceRevision'], flush=True)
+        print('GitOps: ' + selected['gitopsRepository'] + ' / ' + selected['branch'] + ' / ' + selected['valuesDirectory'], flush=True)
+        return
+    require(not os.environ.get('TARGET_MAPPING_HASH') or os.environ['TARGET_MAPPING_HASH'] == identity,
+            '3scale environment mapping changed after resolution; start a fresh run')
+    if args.stage == 'prepare':
+        origin = run(['git', 'config', '--get', 'remote.origin.url'], cwd=Path(args.workspace) / 'source', capture=True)
+        require(origin.strip() == selected['sourceRepository'], '3scale source checkout repository differs from the resolved mapping')
     flow = Flow(selected, args.workspace)
     if args.stage == "prepare":
         flow.prepare(os.environ.get("RUN_MODE", "publish"), os.environ.get("FIRST_DEPLOYMENT", "false") == "true")

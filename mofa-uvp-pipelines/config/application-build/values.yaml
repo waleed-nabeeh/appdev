@@ -234,12 +234,21 @@ threeScaleCi:
     enabled: false
   argocdRbac:
     enabled: false
+  promotionTargets:
+    prod:
+      reuseEnvironment: ""
+      branch: prod
+      valuesDirectory: envs/prod
+      applicationFile: applications/mofa-3scale-prod.yaml
   environments:
     dev:
+      sourceRevision: dev
       applicationFile: ""
     test:
+      sourceRevision: dev
       applicationFile: ""
     preprod:
+      sourceRevision: dev
       # Initialize this GitOps branch from preprod before running.
       branch: ocp-preprod
       applicationFile: ""

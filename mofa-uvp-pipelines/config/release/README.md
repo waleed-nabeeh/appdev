@@ -64,12 +64,17 @@ Only selected image references are changed; environment-specific settings are pr
 Existing promotion concurrency/source-change guards remain active and can reject a source
 file which moved after its approved revision. Inspect that failure rather than rebuilding.
 
-For this PROD trial, the agreed 3scale mapping reuses `3scale-gitops/ocp-preprod`,
-`envs/preprod` and the exact approved chart. Its baseline is checked and recorded as
-`approved-baseline-reused`; no separate production 3scale configuration is written.
-Argo sync is disabled. Completion means GitOps updated, not deployed/healthy. Source
-production tags, deployment health acceptance and combined DR promotion remain separate
-completion items; this GitOps-only test does not mark those activities complete.
+3scale PROD promotion uses the separate `3scale-gitops/prod` branch, `envs/prod`
+and `applications/mofa-3scale-prod.yaml`. Prepare captures this existing target's commit,
+values hashes and Application hash. Execution verifies the approved chart digest and
+updates only the Git-managed Application's chart reference. It preserves production
+values/project/destination and performs no chart rebuild or Argo API call. Missing or
+changed production inputs fail before promotion children start. See [PROD prerequisites](../3scale/README.md#prod-branch-prerequisites).
+
+Argo sync stays disabled. Completion means GitOps updated, not deployed/healthy.
+Production source tags, deployment health acceptance and combined DR promotion remain
+separate completion items. Use a fresh production Prepare after changing the target
+mapping; old promotion plans which referenced the preprod baseline are not retargeted.
 
 ## Required Azure branch policy
 
@@ -231,9 +236,9 @@ not apply it. No root or live Application is modified by these release pipelines
 
 The release worker now binds the existing BE/FE promotion pipelines to a separately
 approved PROD manifest and the exact completed preprod execution evidence. Argo sync
-remains disabled. The agreed 3scale target currently reuses the preprod baseline;
-a distinct PROD mapping, deployment health acceptance, production source tags and
-combined DR promotion remain completion items. GitOps-only success does not establish
+remains disabled. The separate 3scale PROD target updates its existing chart Application reference.
+Deployment health acceptance, production source tags and combined DR promotion remain
+completion items. GitOps-only success does not establish
 application deployment health.
 
 ## Database dependencies

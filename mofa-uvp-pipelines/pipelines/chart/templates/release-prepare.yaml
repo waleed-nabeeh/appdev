@@ -18,6 +18,8 @@ data:
 {{ .Files.Get "files/foundation_versioning.py" | indent 4 }}
   release_lifecycle.py: |
 {{ .Files.Get "files/release_lifecycle.py" | indent 4 }}
+  threescale-ci.py: |
+{{ .Files.Get "files/threescale-ci.py" | indent 4 }}
   release_promotion.py: |
 {{ .Files.Get "files/release_promotion.py" | indent 4 }}
   release_candidate.py: |
@@ -84,6 +86,16 @@ data:
 {{- end }}
     promotion:
       enabled: {{ .Values.applicationPromotion.enabled }}
+{{- $prodTarget := .Values.threeScaleCi.promotionTargets.prod }}
+{{- $reuseEnv := $prodTarget.reuseEnvironment | default "" }}
+{{- $reuseTarget := index .Values.threeScaleCi.environments $reuseEnv | default dict }}
+{{- if and $reuseEnv (not $reuseTarget) }}{{ fail "3scale PROD promotion must reference a configured reuseEnvironment" }}{{ end }}
+      foundation:
+        reuseEnvironment: {{ $reuseEnv | quote }}
+        repository: {{ default .Values.threeScaleCi.gitopsRepository $prodTarget.repository | quote }}
+        branch: {{ ternary ($reuseTarget.branch | default "") ($prodTarget.branch | default "") (not (empty $reuseEnv)) | quote }}
+        directory: {{ ternary ($reuseTarget.valuesDirectory | default "") ($prodTarget.valuesDirectory | default "") (not (empty $reuseEnv)) | quote }}
+        applicationFile: {{ $prodTarget.applicationFile | default "" | quote }}
       applications:
 {{- range $scope := list "backend" "frontend" }}
 {{- $settings := index $.Values.applicationPromotion $scope }}
@@ -97,7 +109,7 @@ data:
 {{- end }}
     threeScale:
       sourceRepository: {{ .Values.threeScaleCi.sourceRepository | quote }}
-      sourceRevision: {{ .Values.threeScaleCi.sourceRevision | quote }}
+      sourceRevision: {{ default .Values.threeScaleCi.sourceRevision $environmentConfig.sourceRevision | quote }}
       registry: {{ .Values.threeScaleCi.registry | quote }}
       gitopsRepository: {{ .Values.threeScaleCi.gitopsRepository | quote }}
       branch: {{ $environmentConfig.branch | quote }}

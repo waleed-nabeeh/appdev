@@ -289,6 +289,34 @@ class FlowTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'disabled'):
             self.flow.sync(True)
 
+    def test_dev_test_updates_do_not_change_other_environment_branches(self):
+        for environment in ('dev', 'test'):
+            with self.subTest(environment=environment):
+                self.git(self.remote, 'checkout', 'preprod')
+                self.git(self.remote, 'checkout', '-qb', environment)
+                for name in ('values.yaml', 'openapi.yaml', 'vault-inventory.yaml'):
+                    ci.save(self.remote / ('envs/' + environment) / name, {'environment': environment})
+                self.commit_remote()
+                before = {b:self.git(self.remote, 'rev-parse', b) for b in ('preprod', environment)}
+                workspace = self.root / ('work-' + environment)
+                workspace.mkdir()
+                shutil.copytree(self.source, workspace / 'source')
+                config = {**self.config, 'argocd': {'enabled':False}, 'environment':environment,
+                          'branch':environment, 'valuesDirectory':'envs/' + environment}
+                self.flow = ci.Flow(config, workspace)
+                original = self.flow.git
+                def local(*args, **kwargs):
+                    return original(*[str(self.remote) if a == config['gitopsRepository'] else a for a in args], **kwargs)
+                self.flow.git = local
+                self.prepare()
+                self.flow.state['chartDigest'] = 'sha256:' + 'a'*64
+                self.flow.update()
+                self.assertEqual(self.git(self.remote, 'rev-parse', 'preprod'), before['preprod'])
+                self.assertNotEqual(self.git(self.remote, 'rev-parse', environment), before[environment])
+                changed = self.git(self.remote, 'diff', '--name-only', before[environment], environment).splitlines()
+                self.assertTrue(changed)
+                self.assertTrue(all(path.startswith('envs/' + environment + '/') for path in changed))
+
     def test_argo_disabled_rejects_sync_before_any_publication(self):
         self.config['argocd']['enabled'] = False
         with patch.dict(os.environ, {'SYNC_ARGOCD': 'true'}), self.assertRaisesRegex(ValueError, 'disabled'):
@@ -572,6 +600,61 @@ class BasicAuthTest(unittest.TestCase):
                                     for key, value in kwargs['env'].items() if key.startswith('GIT_CONFIG_VALUE_')))
 
 
+class EnvironmentTest(unittest.TestCase):
+    def config(self):
+        return {'sourceRepository':'https://git.invalid/source', 'sourceRevision':'dev',
+                'gitopsRepository':'https://git.invalid/gitops', 'registry':'oci://registry.invalid/charts',
+                'environments': {name:{'sourceRevision':branch, 'branch':target, 'valuesDirectory':'envs/'+name}
+                    for name,branch,target in [('dev','dev','dev'),('test','Test','test'),('preprod','release-source','ocp-preprod')]}}
+
+    def test_each_environment_resolves_its_own_source_and_gitops_target(self):
+        config = self.config()
+        for environment, expected in config['environments'].items():
+            actual = ci.environment_config(config, environment)
+            self.assertEqual(actual['sourceRevision'], expected['sourceRevision'])
+            self.assertEqual(actual['branch'], expected['branch'])
+            self.assertEqual(actual['valuesDirectory'], expected['valuesDirectory'])
+        self.assertNotEqual(ci.mapping_hash(ci.environment_config(config,'dev')),
+                            ci.mapping_hash(ci.environment_config(config,'test')))
+
+    def test_wrong_branch_unknown_environment_and_unsafe_directory_fail(self):
+        with self.assertRaisesRegex(ValueError, 'configured environment branch'):
+            ci.environment_config(self.config(), 'test', 'dev')
+        with self.assertRaisesRegex(ValueError, 'PROD uses approved release promotion'):
+            ci.environment_config(self.config(), 'prod')
+        config = self.config()
+        config['environments']['prod'] = dict(config['environments']['preprod'])
+        with self.assertRaisesRegex(ValueError, 'PROD uses approved release promotion'):
+            ci.environment_config(config, 'prod')
+        config['environments']['test']['valuesDirectory'] = '../preprod'
+        with self.assertRaisesRegex(ValueError, 'values directory'):
+            ci.environment_config(config, 'test')
+
+    def test_resolver_reports_target_and_pins_mapping_for_later_tasks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'config.yaml'
+            ci.save(config, self.config())
+            with patch.object(ci.sys, 'argv', ['flow','resolve','--config',str(config),'--workspace',str(root),
+                                              '--results-directory',str(root/'results')]), \
+                 patch.dict(os.environ, {'TARGET_ENVIRONMENT':'test','SOURCE_REVISION':''}):
+                ci.main()
+            self.assertEqual((root/'results/source-revision').read_text(), 'Test')
+            identity = (root/'results/mapping-hash').read_text()
+            with patch.object(ci.sys, 'argv', ['flow','publish','--config',str(config),'--workspace',str(root)]), \
+                 patch.dict(os.environ, {'TARGET_ENVIRONMENT':'preprod','SOURCE_REVISION':'','TARGET_MAPPING_HASH':identity}), \
+                 self.assertRaisesRegex(ValueError, 'mapping changed after resolution'):
+                ci.main()
+
+    def test_persisted_run_cannot_switch_environment_mapping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = ci.environment_config(self.config(), 'test')
+            flow = ci.Flow(config, directory)
+            flow.record()
+            with self.assertRaisesRegex(ValueError, 'mapping changed during the run'):
+                ci.Flow({**config, 'branch':'ocp-preprod'}, directory)
+
+
 class LauncherTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -622,11 +705,16 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(workspaces[name]['secret']['secretName'], name)
 
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
-        for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': '--help'},
+        for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': 'other-valid-branch'}, {'SOURCE_REVISION': '--help'},
                         {'SOURCE_REVISION': 'dev; echo injected'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
+
+    def test_launcher_source_branch_can_be_left_empty(self):
+        self.launch({'SOURCE_REVISION':''})
+        params = {p['name']:p['value'] for p in self.requests[0]['spec']['params']}
+        self.assertEqual(params['source-revision'], 'dev')
 
     def test_launcher_always_resolves_branch_without_commit_input(self):
         self.launch({'RUN_MODE': 'publish', 'SOURCE_COMMIT': 'b' * 40})

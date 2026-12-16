@@ -191,8 +191,16 @@ threeScaleCi:
   argocdRbac:
     enabled: false
     namespace: visa-argocd
+  # PROD promotes the approved chart using its existing GitOps configuration.
+  promotionTargets:
+    prod:
+      reuseEnvironment: ""
+      branch: prod
+      valuesDirectory: envs/prod
+      applicationFile: applications/mofa-3scale-prod.yaml
   environments:
     dev:
+      sourceRevision: dev
       branch: dev
       valuesDirectory: envs/dev
       releaseName: mofa-3scale-dev
@@ -201,6 +209,7 @@ threeScaleCi:
       # Existing Git-managed Application YAML in this GitOps branch (one document).
       applicationFile: ""
     test:
+      sourceRevision: dev
       branch: test
       valuesDirectory: envs/test
       releaseName: mofa-3scale-test
@@ -208,6 +217,7 @@ threeScaleCi:
       argocdNamespace: visa-argocd
       applicationFile: ""
     preprod:
+      sourceRevision: dev
       branch: preprod
       valuesDirectory: envs/preprod
       releaseName: mofa-3scale-preprod

@@ -28,11 +28,11 @@ binding = index.fetch(['RoleBinding', 'threescale-launcher'])
 check(binding['subjects'] == [{'kind' => 'ServiceAccount', 'name' => 'pipeline', 'namespace' => 'devops'}], 'Wrong launcher identity')
 spec = index.fetch(['Pipeline', 'application-3scale-ci'])['spec']
 tasks = spec['tasks'].to_h { |task| [task['name'], task] }
-check(tasks.keys == %w[clone-source validate-source publish-chart record-chart update-gitops record-configuration argocd-sync], 'Wrong 3scale task order')
+check(tasks.keys == %w[resolve-environment clone-source validate-source publish-chart record-chart update-gitops record-configuration argocd-sync], 'Wrong 3scale task order')
 tasks.keys.each_cons(2) { |a, b| check(tasks[b]['runAfter'] == [a], 'Broken stage dependency') }
 defaults = spec['params'].to_h { |p| [p['name'], p['default']] }
 check(defaults['mode'] == 'publish' && defaults['sync-argocd'] == 'false', 'Run must default to full publication without Argo sync')
-check(defaults['source-revision'] == 'dev', 'Wrong source branch')
+check(defaults['source-revision'] == '', 'Wrong source branch')
 definitions = tasks.transform_values { |task| task['taskSpec'] || index.fetch(['Task', task['taskRef']['name']])['spec'] }
 %w[validate-source update-gitops].each do |stage|
   script = definitions.fetch(stage).fetch('steps').first.fetch('script')

@@ -29,7 +29,7 @@ spec:
   description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
   params:
     - {name: environment, type: string, default: preprod}
-    - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
+    - {name: source-revision, type: string, default: "", description: Optional confirmation of the mapped source branch; leave empty for automatic selection.}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
@@ -52,6 +52,7 @@ spec:
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
               - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
               - {name: WORKSPACE_SIZE, value: {{ .Values.threeScaleCi.workspaceSize | quote }}}
+              - {name: SOURCE_BRANCHES, value: {{ $branches := dict }}{{ range $env, $target := .Values.threeScaleCi.environments }}{{ $_ := set $branches $env (default $.Values.threeScaleCi.sourceRevision $target.sourceRevision) }}{{ end }}{{ $branches | toJson | quote }}}
               - {name: ALLOWED_ENVIRONMENTS, value: {{ keys .Values.threeScaleCi.environments | sortAlpha | toJson | quote }}}
               - {name: RUN_RESULT, value: $(results.pipeline-run.path)}
             script: |
@@ -64,9 +65,15 @@ spec:
               import sys
 
               environment = os.environ['TARGET_ENVIRONMENT']
-              revision = os.environ['SOURCE_REVISION']
-              if environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
+              requested = os.environ['SOURCE_REVISION']
+              revision = json.loads(os.environ['SOURCE_BRANCHES']).get(environment, '')
+              if requested and requested != revision:
+                  sys.exit('Source revision differs from the configured environment branch')
+              if environment in ('prod', 'dr') or environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
                   sys.exit('Environment is not configured')
+              if not revision:
+                  sys.exit('Environment source branch is not configured')
+              print('3scale environment: ' + environment + '; source branch: ' + revision, flush=True)
               check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
               if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
                   sys.exit('Source revision must be a valid branch')

@@ -1,5 +1,10 @@
 """Approved promotion of completed preprod artifacts through existing promotion pipelines."""
 import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
 from datetime import datetime, timezone
 import re
 import time
@@ -7,7 +12,7 @@ import time
 import release_prepare as rp
 import release_candidate as rc
 import release_lifecycle as life
-from foundation_versioning import fingerprint, require
+from foundation_versioning import fingerprint, require, files
 
 
 def source_record(config, version, api_factory=rp.Azure):
@@ -36,6 +41,119 @@ def source_record(config, version, api_factory=rp.Azure):
     return record
 
 
+def foundation_mapping(config):
+    target = config.get('promotion', {}).get('foundation')
+    require(isinstance(target, dict) and target, 'Configure an explicit 3scale PROD target; there is no implicit preprod fallback')
+    return copy.deepcopy(target)
+
+
+def chart_application(app, target, change):
+    loader = importlib.util.spec_from_file_location('release_threescale', Path(__file__).with_name('threescale-ci.py'))
+    module = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(module)
+    sources = app.get('spec', {}).get('sources') or [app.get('spec', {}).get('source', {})]
+    helm = next((source.get('helm', {}) for source in sources if source.get('chart') or source.get('path')), {})
+    metadata = app.get('metadata', {})
+    require(metadata.get('name') and metadata.get('namespace'), 'PROD Application identity is incomplete')
+    settings = {'registry': change['registry'], 'gitopsRepository': target['repository'], 'branch': target['branch'],
+                'valuesDirectory': target['directory'], 'applicationName': metadata['name'],
+                'argocdNamespace': metadata['namespace'], 'releaseName': helm.get('releaseName', metadata['name'])}
+    return module.application_for_chart(app, settings, change['chartVersion'])
+
+
+def foundation_target(config, changes):
+    rows = [c for c in changes if c['type'] == 'application-foundation']
+    if not rows:
+        return None
+    require(len(rows) == 1 and rows[0]['component'] == '3scale', 'Expected one approved 3scale artifact')
+    target = foundation_mapping(config)
+    if target.get('reuseEnvironment'):
+        require(target['reuseEnvironment'] == 'preprod' and all(
+            rows[0]['configuration'].get(key) == target.get(key) for key in ('repository', 'branch', 'directory')),
+            '3scale PROD reuse mapping differs from the approved preprod baseline; review the environment configuration')
+        return target
+    require(all(isinstance(target.get(k), str) and target[k] for k in ('repository','branch','directory','applicationFile')),
+            'Configure the separate 3scale PROD repository, branch, values directory and Application YAML path before PROD Prepare')
+    source = rows[0]['configuration']
+    require((target['repository'], target['branch']) != (source['repository'], source['branch']),
+            'Separate PROD target must not write the preprod GitOps branch')
+    git = rp.transport(target['repository'], target['branch'])
+    with tempfile.TemporaryDirectory(prefix='release-prod-foundation-plan-') as directory:
+        repo = git.checkout(Path(directory))
+        for name in ('values.yaml','openapi.yaml'):
+            rp.read_yaml(rp.safe_path(repo, target['directory'] + '/' + name), label='Existing PROD ' + name)
+        app_path = rp.safe_path(repo, target['applicationFile'])
+        app = rp.read_yaml(app_path, label='Existing PROD Argo Application')
+        chart_application(app, target, rows[0])
+        return {**target, 'commit': git.git(repo,'rev-parse','HEAD').stdout.strip(),
+                'files': files(rp.safe_path(repo,target['directory'])),
+                'applicationHash': hashlib.sha256(app_path.read_text().encode()).hexdigest()}
+
+
+def check_foundation_target(config, manifest, record):
+    approved = manifest['promotion'].get('foundationTarget')
+    rows = [c for c in record['changes'] if c['type'] == 'application-foundation']
+    if not rows:
+        require(approved is None, 'Unexpected PROD Foundation target')
+        return
+    configured = foundation_mapping(config)
+    require(approved and all(approved.get(k) == v for k,v in configured.items()),
+            '3scale PROD target mapping changed after approval; prepare a new promotion')
+    if configured.get('reuseEnvironment'):
+        require(approved == foundation_target(config, record['changes']), '3scale PROD reuse mapping differs from the approved preprod baseline')
+    else:
+        require(re.fullmatch(r'[0-9a-f]{40}', approved.get('commit','')) and isinstance(approved.get('files'),dict) and
+                re.fullmatch(r'[0-9a-f]{64}',approved.get('applicationHash','')), 'PROD Foundation baseline evidence is incomplete')
+
+
+def promote_foundation(config, manifest, store, run_id, write=True):
+    target = manifest['promotion'].get('foundationTarget')
+    if not target:
+        return None
+    if target.get('reuseEnvironment'):
+        return {'status':'approved-baseline-reused', 'target':target}
+    change = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
+    key = 'foundation-promotions/' + manifest['release']['id'] + '.yaml'
+    old = store.read(key)
+    identity = fingerprint({'target':target, 'chart':{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}})
+    if old:
+        require(old.get('identity') == identity and old.get('runId') == run_id, 'Foundation promotion belongs to another execution')
+        return old
+    git = rp.transport(target['repository'],target['branch'])
+    with tempfile.TemporaryDirectory(prefix='release-prod-foundation-') as directory:
+        repo = git.checkout(Path(directory))
+        git.git(repo,'fetch','--depth','1','origin',target['commit'])
+        original = git.git(repo,'show',target['commit'] + ':' + target['applicationFile']).stdout
+        require(hashlib.sha256(original.encode()).hexdigest() == target['applicationHash'], 'Approved PROD Application baseline differs')
+        desired = chart_application(rp.yaml.safe_load(original),target,change)
+        app_path = rp.safe_path(repo,target['applicationFile'])
+        actual = rp.read_yaml(app_path,label='PROD Argo Application')
+        require(files(rp.safe_path(repo,target['directory'])) == target['files'], 'PROD environment values changed after approval')
+        head = git.git(repo,'rev-parse','HEAD').stdout.strip()
+        marker = 'MOFA-Release-Execution: ' + run_id
+        if head != target['commit']:
+            # Recover a push interrupted before its immutable receipt was recorded.
+            require(git.git(repo,'log','-1','--format=%P').stdout.strip() == target['commit'] and
+                    marker in git.git(repo,'log','-1','--format=%B').stdout.splitlines() and actual == desired and
+                    git.git(repo,'diff','--name-only',target['commit'],'HEAD').stdout.splitlines() == [target['applicationFile']],
+                    'PROD GitOps moved after approval; refusing to overwrite another change')
+        else:
+            require(hashlib.sha256(app_path.read_text().encode()).hexdigest() == target['applicationHash'], 'PROD Application changed after approval')
+            if actual != desired and write:
+                app_path.write_text(rp.yaml.safe_dump(desired,sort_keys=False))
+                git.git(repo,'add','--',target['applicationFile'])
+                git.git(repo,'-c','user.name=MOFA Pipeline','-c','user.email=pipelines@mofa.gov.sa','commit',
+                        '-m','Promote 3scale ' + manifest['release']['id'],'-m',marker)
+                git.git(repo,'push','origin','HEAD:refs/heads/' + target['branch'])
+        if not write:
+            return {'status':'validated', 'target':target}
+        receipt = {'identity':identity,'runId':run_id,'status':'gitops-updated',
+                   'gitopsCommit':git.git(repo,'rev-parse','HEAD').stdout.strip(), 'target':target,
+                   'chartVersion':change['chartVersion'],'chartDigest':change['chartDigest']}
+        store.write({key:receipt})
+        return receipt
+
+
 def prepare(config, version, run_id, api_factory=rp.Azure):
     life.target_environment(config, 'prod')
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*', version), 'Supply source-release-version X.Y.Z-rc.N')
@@ -56,7 +174,8 @@ def prepare(config, version, run_id, api_factory=rp.Azure):
                        'path': c['inputsFile'], 'sha256': input_hash},
             'evidence': {'versioningRevision': c['foundationVersioning']['revision']},
             'promotion': {'sourceRelease': version, 'preprodExecutionHash': fingerprint(record),
-                          'preprodApproval': record['approval'], 'argoSync': False}, 'changes': changes}
+                          'preprodApproval': record['approval'], 'argoSync': False,
+                          'foundationTarget': foundation_target(c, changes)}, 'changes': changes}
     return rp.prepare(settings, version.split('-rc.')[0], run_id, api_factory, planner=planner)
 
 
@@ -71,6 +190,7 @@ def validate(config, manifest, store):
             fingerprint(record) == manifest['promotion']['preprodExecutionHash'] and
             record.get('approval') == manifest['promotion']['preprodApproval'],
             'Approved preprod execution evidence is missing or changed')
+    check_foundation_target(config, manifest, record)
     expected = copy.deepcopy(record['changes'])
     for change in expected:
         if change['type'] == 'application':
@@ -105,6 +225,9 @@ def child_spec(config, manifest, scope, run_id, namespace):
 def execute(config, manifest, selected, evidence, store, run_id, run_name, cluster, sleep=time.sleep, clock=time.monotonic):
     require(re.fullmatch(r'[0-9a-f-]{36}', run_id), 'Invalid production executor UID')
     validate(config, manifest, store)
+    target = manifest['promotion'].get('foundationTarget')
+    if target:
+        print('3scale PROD GitOps target: ' + target['repository'] + ' / ' + target['branch'] + ' / ' + target['directory'], flush=True)
     version = manifest['release']['id']
     key = 'executions/' + version + '/prod.yaml'
     previous = store.read(key)
@@ -112,6 +235,7 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
         require(previous.get('approval') == evidence, 'Prior PROD execution belongs to another approval')
         return previous
     store.write({'claims/' + version + '/prod.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
+    promote_foundation(config, manifest, store, run_id, write=False)
     children = {}
     for scope in ('backend', 'frontend'):
         if selected[scope]:
@@ -140,12 +264,14 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
                 completed[scope] = {'runName': run['metadata']['name'], 'runId': run['metadata']['uid'], **result}
         if len(completed) < len(children):
             sleep(10)
+    foundation_receipt = promote_foundation(config, manifest, store, run_id)
     changes = copy.deepcopy(manifest['changes'])
     for change in changes:
         if change['type'] == 'application':
             change['promotionBuild'] = completed[change['scope']]
         else:
-            change['promotionStatus'] = 'approved-baseline-reused'
+            change['promotionStatus'] = foundation_receipt['status']
+            change['promotion'] = foundation_receipt
     record = {'schemaVersion': 1, 'environment': 'prod', 'status': 'gitops-updated',
               'deploymentHealth': 'not-checked-argo-disabled', 'approval': evidence,
               'sourceRelease': manifest['promotion']['sourceRelease'], 'runId': run_id, 'runName': run_name,

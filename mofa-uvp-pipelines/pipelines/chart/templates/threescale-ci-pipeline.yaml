@@ -34,12 +34,12 @@ spec:
     - name: environment
       type: string
       default: preprod
-      description: Configured environment (dev, test or preprod); determines GitOps branch and values directory.
+      description: Configured CI environment; determines the source branch, GitOps branch and values directory.
     - name: mode
       type: string
       default: publish
       description: validate performs no remote writes; publish also publishes/reuses the chart and updates GitOps.
-    - {name: source-revision, type: string, default: {{ .Values.threeScaleCi.sourceRevision | quote }}}
+    - {name: source-revision, type: string, default: "", description: Leave empty to use the configured environment source branch; conflicting overrides are rejected.}
     - {name: source-commit, type: string, default: ""}
     - {name: approved-foundation, type: string, default: "", description: Optional immutable Foundation entry supplied by the approved release coordinator.}
     - name: first-deployment
@@ -57,11 +57,39 @@ spec:
     - {name: chart-digest, value: $(tasks.update-gitops.results.chart-digest)}
     - {name: gitops-commit, value: $(tasks.update-gitops.results.gitops-commit)}
   tasks:
+    - name: resolve-environment
+      params:
+        - {name: environment, value: $(params.environment)}
+        - {name: source-revision, value: $(params.source-revision)}
+      taskSpec:
+        params:
+          - {name: environment, type: string}
+          - {name: source-revision, type: string}
+        results:
+          - name: source-revision
+          - name: mapping-hash
+        volumes:
+          - name: configuration
+            configMap: {name: threescale-ci-config}
+        steps:
+          - name: resolve
+            image: {{ $image | quote }}
+            env:
+              - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
+              - {name: SOURCE_REVISION, value: $(params.source-revision)}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+              python3 /configuration/threescale-ci.py resolve --config /configuration/config.yaml --workspace /tmp
     - name: clone-source
+      runAfter: [resolve-environment]
       taskRef: {name: clone}
       params:
         - {name: url, value: {{ .Values.threeScaleCi.sourceRepository | quote }}}
-        - {name: revision, value: $(params.source-revision)}
+        - {name: revision, value: $(tasks.resolve-environment.results.source-revision)}
         - {name: commit, value: $(params.source-commit)}
       workspaces:
         - {name: source, workspace: source}
@@ -78,6 +106,8 @@ spec:
         - {name: first-deployment, value: $(params.first-deployment)}
         - {name: sync-argocd, value: $(params.sync-argocd)}
         - {name: approved-foundation, value: $(params.approved-foundation)}
+        - {name: source-revision, value: $(tasks.resolve-environment.results.source-revision)}
+        - {name: mapping-hash, value: $(tasks.resolve-environment.results.mapping-hash)}
       taskSpec:
         params:
           - {name: environment, type: string}
@@ -85,6 +115,8 @@ spec:
           - {name: first-deployment, type: string}
           - {name: sync-argocd, type: string}
           - {name: approved-foundation, type: string}
+          - {name: source-revision, type: string}
+          - {name: mapping-hash, type: string}
         workspaces:
           - name: source
 {{- if or (eq $stage "validate-source") (eq $stage "update-gitops") (eq $stage "record-chart") (eq $stage "record-configuration") }}
@@ -108,6 +140,8 @@ spec:
             image: {{ $image | quote }}
             env:
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
+              - {name: SOURCE_REVISION, value: $(params.source-revision)}
+              - {name: TARGET_MAPPING_HASH, value: $(params.mapping-hash)}
               - {name: RUN_MODE, value: $(params.mode)}
               - {name: FIRST_DEPLOYMENT, value: $(params.first-deployment)}
               - {name: SYNC_ARGOCD, value: $(params.sync-argocd)}
