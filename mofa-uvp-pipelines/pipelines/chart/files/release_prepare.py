@@ -178,7 +178,7 @@ def selection(inputs):
     return changes
 
 
-def collect(config, inputs, input_commit, input_hash, database_scripts=None, foundation_run=None):
+def collect(config, inputs, input_commit, input_hash, database_scripts=None, foundation_run=None, *, require_source_head=True):
     release = inputs.get('release', {})
     database_scripts = database_scripts or []
     require(release.get('initialBaseline') is True, 'This increment requires explicit initialBaseline: true; production-delta handling is not enabled')
@@ -218,7 +218,7 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None, fou
             require(snapshot['sourceCommit'] == foundation_run['sourceCommit'] and
                     reference['digest'] == foundation_run['chartDigest'] and reference['version'] == foundation_run['chartVersion'],
                     'Foundation evidence differs from the completed child run')
-        else:
+        elif require_source_head:
             source = transport(c['sourceRepository'], c['sourceRevision'])
             with tempfile.TemporaryDirectory(prefix='release-source-') as directory:
                 head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,

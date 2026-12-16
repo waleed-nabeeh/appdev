@@ -313,6 +313,23 @@ class PromotionTest(unittest.TestCase):
                 life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
             self.assertIsNone(self.store().read('executions/'+proposed['release-version']+'/prod.yaml'))
 
+    def test_standalone_prod_without_release_reads_only_recorded_preprod_artifact(self):
+        _, path, _ = self.separate_prod_target()
+        before = self.f.git(self.f.gitops,'rev-parse','prod')
+        (self.f.source/'new-code.txt').write_text('unpublished source changes')
+        self.f.git(self.f.source,'add','.')
+        self.f.git(self.f.source,'commit','-qm','new source after publication')
+        def no_release_api(*args, **kwargs):
+            raise AssertionError('Independent promotion must not query the Release repository API')
+        result = promotion.run_foundation(self.config,'',EXEC,'standalone-current',api_factory=no_release_api)
+        self.assertEqual(result['status'],'validated')
+        self.assertEqual(result['source-release-version'],'')
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertIn('source',yaml.safe_load(path.read_text())['spec'])
+        record = self.store().read(result['validation-record'].removeprefix('releases/'))
+        self.assertEqual(record['sourceConfiguration']['branch'],'ocp-preprod')
+        self.assertEqual(record['receipt']['chartDigest'],self.preprod['changes'][0]['chartDigest'])
+
     def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
         del self.config['promotion']['foundation']
         with self.assertRaisesRegex(ValueError, 'no implicit preprod fallback'):

@@ -222,7 +222,7 @@ def validate(config, manifest, store):
 def run_foundation(config, source_version, run_id, run_name, release_version='', execution_id='', api_factory=rp.Azure):
     require(re.fullmatch(r'[0-9a-f-]{36}',run_id), 'Invalid 3scale PROD run UID')
     store = rp.ReleaseCatalog({**config['foundationVersioning'], 'directory':'releases'})
-    print('Validating 3scale PROD from preprod release: ' + source_version,flush=True)
+    print('Validating 3scale PROD from ' + ('preprod release: ' + source_version if source_version else 'recorded preprod configuration'),flush=True)
     if release_version:
         print('Verifying production release approval and execution ownership',flush=True)
         require(re.fullmatch(r'[0-9a-f-]{36}',execution_id), 'Approved release execution identity is required')
@@ -238,11 +238,16 @@ def run_foundation(config, source_version, run_id, run_name, release_version='',
         receipt = promote_foundation(config,manifest,store,execution_id)
     else:
         require(not execution_id, 'execution-id requires an approved production release')
-        completed = source_record(config,source_version,api_factory)
+        if source_version:
+            completed = source_record(config,source_version,api_factory)
+        else:
+            inputs = {'release':{'type':'normal','initialBaseline':True},
+                      'changes':[{'type':'application-foundation','component':'3scale'}]}
+            completed = rp.collect(config,inputs,'','',require_source_head=False)
         rows = [c for c in completed['changes'] if c['type'] == 'application-foundation']
         require(len(rows) == 1 and rows[0]['component'] == '3scale', 'Source release does not include 3scale')
         target = foundation_target(config,rows)
-        manifest = {'release':{'id':source_version}, 'changes':rows,
+        manifest = {'release':{'id':source_version or 'standalone-' + run_id}, 'changes':rows,
                     'promotion':{'foundationTarget':target}}
         life.foundation_preflight(config,manifest)
         # Standalone validates only, even if optional Git-managed Application updates are configured.
@@ -254,6 +259,7 @@ def run_foundation(config, source_version, run_id, run_name, release_version='',
     receipt = {**{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')},
                'gitopsCommit':receipt['target'].get('commit',change['configuration']['commit']), **receipt}
     record = {'runId':run_id,'runName':run_name,'sourceRelease':source_version,
+              'sourceConfiguration':change['configuration'],
               'releaseVersion':release_version,'executionId':execution_id,'status':receipt['status'],
               'receipt':receipt}
     key = 'component-runs/3scale/prod/' + run_id + '.yaml'

@@ -26,11 +26,10 @@ kind: Pipeline
 metadata:
   name: application-3scale-run
 spec:
-  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD validates a completed preprod RC using the PROD worker. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
+  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD validates the recorded preprod artifact using the shared PROD worker. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
   params:
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: "", description: Optional confirmation of the mapped source branch; leave empty for automatic selection.}
-    - {name: source-release-version, type: string, default: "", description: "For prod only, completed preprod product RC X.Y.Z-rc.N."}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
@@ -38,12 +37,10 @@ spec:
       params:
         - {name: environment, value: $(params.environment)}
         - {name: source-revision, value: $(params.source-revision)}
-        - {name: source-release-version, value: $(params.source-release-version)}
       taskSpec:
         params:
           - {name: environment, type: string}
           - {name: source-revision, type: string}
-          - {name: source-release-version, type: string}
         results:
           - name: pipeline-run
         steps:
@@ -52,7 +49,6 @@ spec:
             env:
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
               - {name: SOURCE_REVISION, value: $(params.source-revision)}
-              - {name: SOURCE_RELEASE_VERSION, value: $(params.source-release-version)}
               - {name: PROD_ENABLED, value: {{ and .Values.releasePreparation.enabled .Values.releaseLifecycle.enabled | toString | quote }}}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
               - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
@@ -71,17 +67,14 @@ spec:
 
               environment = os.environ['TARGET_ENVIRONMENT']
               requested = os.environ['SOURCE_REVISION']
-              source_release = os.environ['SOURCE_RELEASE_VERSION']
               if environment == 'prod':
                   if os.environ['PROD_ENABLED'] != 'true':
                       sys.exit('PROD worker requires release preparation and lifecycle configuration')
-                  if requested or not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*', source_release):
-                      sys.exit('For prod, leave source-revision empty and supply completed source-release-version X.Y.Z-rc.N')
+                  if requested:
+                      sys.exit('For prod, leave source-revision empty; the recorded preprod artifact is selected automatically')
                   pipeline, prefix = 'application-3scale-prod', 'threescale-prod-'
-                  params = {'source-release-version': source_release}
+                  params = {}
               else:
-                  if source_release:
-                      sys.exit('source-release-version is only used for prod')
                   revision = json.loads(os.environ['SOURCE_BRANCHES']).get(environment, '')
                   if requested and requested != revision:
                       sys.exit('Source revision differs from the configured environment branch')

@@ -717,11 +717,19 @@ class LauncherTest(unittest.TestCase):
         child = self.requests[0]
         self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-prod')
         self.assertNotIn('workspaces',child['spec'])
-        self.assertEqual(child['spec']['params'],[{'name':'source-release-version','value':'1.0.0-rc.7'}])
-        for invalid in ({'SOURCE_REVISION':'dev'},{'SOURCE_RELEASE_VERSION':'../bad'},{'PROD_ENABLED':'false'}):
+        self.assertEqual(child['spec']['params'],[])
+        for invalid in ({'SOURCE_REVISION':'dev'},{'PROD_ENABLED':'false'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':'1.0.0-rc.7',**invalid})
             self.assertEqual(self.requests,[])
+
+    def test_launcher_prod_needs_no_product_release(self):
+        self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':''})
+        child = self.requests[0]
+        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-prod')
+        self.assertEqual(child['spec']['params'],[])
+        self.assertNotIn('source-release-version',[p['name'] for p in self.pipeline['spec']['params']])
+        self.assertNotIn('workspaces',child['spec'])
 
     def test_launcher_source_branch_can_be_left_empty(self):
         self.launch({'SOURCE_REVISION':''})

@@ -4,9 +4,9 @@ kind: Pipeline
 metadata:
   name: application-3scale-prod
 spec:
-  description: Validate approved preprod 3scale artifacts and PROD configuration. Also used by the approved production release worker. Argo synchronization is disabled.
+  description: Validate recorded preprod 3scale artifacts and PROD configuration. Also used by the approved production release worker. Argo synchronization is disabled.
   params:
-    - {name: source-release-version, type: string, description: Completed preprod product RC X.Y.Z-rc.N containing 3scale.}
+    - {name: source-release-version, type: string, default: "", description: Optional product RC; empty uses the recorded preprod chart.}
     - {name: release-version, type: string, default: "", description: Set by the production release coordinator.}
     - {name: execution-id, type: string, default: "", description: Owning production release execution UID.}
   results:

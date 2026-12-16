@@ -56,20 +56,23 @@ In devops, start **application-3scale-run** with service account pipeline:
 ```text
 environment: prod
 source-revision: empty
-source-release-version: <completed preprod product RC X.Y.Z-rc.N>
 ```
 
 The launcher starts **application-3scale-prod** and returns its name in pipeline-run.
 Follow that child through validate-prod to completion. No build PVC, backend or frontend
-run is started. The worker independently verifies the preprod release approval and
-successful execution, the exact published chart digest and the configured PROD values.
+run is started. The worker independently resolves the chart from the current preprod GitOps commit
+and its completed Foundation publication/configuration records. It verifies the exact
+published chart digest and the configured PROD values. A product release manifest, RC
+or Release repository API call is not required for this standalone path. New source
+commits do not force a rebuild of the existing published artifact.
 It leaves PROD GitOps unchanged and records a validated result in versioning under
 `releases/component-runs/3scale/prod/<worker-UID>.yaml`.
 
 Its results are status, source-release-version, chart-version, chart-digest,
 gitops-commit and validation-record. A successful result confirms validation only;
-Argo deployment remains outside the pipeline. Source revision belongs to CI runs;
-source-release-version belongs only to PROD runs. Leave the unused input empty.
+Argo deployment remains outside the pipeline. The manual launcher asks only for environment and source-revision. Leave the source
+revision empty for PROD. Product release references are passed internally by the release
+coordinator; they are not manual launcher inputs.
 
 The production release workflow starts **the same application-3scale-prod worker**
 alongside its selected backend/frontend promotion children. It supplies source RC,
@@ -227,7 +230,6 @@ service account), and use these inputs:
 ```text
 environment: preprod
 source-revision: ""
-source-release-version: empty
 ```
 
 No workspace selection is needed. The launcher binds the existing Git/registry
