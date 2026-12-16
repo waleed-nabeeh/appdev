@@ -12,7 +12,7 @@ reviewed source. Argo synchronization is currently disabled.
 | --- | --- | --- |
 | Dev CI | unifiedVisa3scaleSource/dev → 3scale-gitops/dev | envs/dev |
 | Test CI | unifiedVisa3scaleSource/dev → 3scale-gitops/test | envs/test |
-| Preprod CI/release | unifiedVisa3scaleSource/dev → 3scale-gitops/ocp-preprod | envs/preprod |
+| Preprod CI/release | unifiedVisa3scaleSource/dev → 3scale-gitops/preprod | envs/preprod |
 | PROD promotion | Approved preprod chart → 3scale-gitops/prod | envs/prod |
 
 The source branch is configured independently for each CI environment. Current dev,
@@ -25,7 +25,7 @@ threeScaleCi:
   environments:
     dev: {sourceRevision: dev, branch: dev, valuesDirectory: envs/dev}
     test: {sourceRevision: dev, branch: test, valuesDirectory: envs/test}
-    preprod: {sourceRevision: dev, branch: ocp-preprod, valuesDirectory: envs/preprod}
+    preprod: {sourceRevision: dev, branch: preprod, valuesDirectory: envs/preprod}
   promotionTargets:
     prod:
       reuseEnvironment: ""
@@ -238,7 +238,7 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
 ## Install and validate
 
 Set the tools image in `config/application-build/values.yaml`. This shared file explicitly
-disables Argo integration and its RBAC, and selects GitOps branch `ocp-preprod`.
+disables Argo integration and its RBAC, and selects GitOps branch `preprod`.
 Publishing in this configuration does not require an Application file.
 Keep the same Helm release/namespace:
 
@@ -273,14 +273,14 @@ and is not cancelled by stopping the completed launcher. Existing PVC retention
 behavior is unchanged. For a YAML-based standalone run, use `oc -n devops create -f config/3scale/pipelinerun.yaml`
 instead of starting the launcher.
 
-The example runs the full **preprod** publication flow against `ocp-preprod`.
+The example runs the full **preprod** publication flow against `preprod`.
 Validation failures block publication and GitOps updates. The underlying
 `application-3scale-ci` retains a read-only mode for direct diagnostic runs;
 it is not exposed by the launcher. Generated output remains in the run workspace PVC.
 Set `first-deployment: "true"` only after reviewing a genuinely absent environment;
 it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
 
-After the run, inspect the `ocp-preprod` Git diff and OCI reference/digest.
+After the run, inspect the `preprod` Git diff and OCI reference/digest.
 Only the four environment files are written while Argo integration is disabled.
 The existing Application files and legacy Git chart remain unchanged. Success
 means chart publication and Git update, not deployment. A no-change rerun reuses
@@ -323,7 +323,7 @@ snapshot against its GitOps commit. The baseline is subsequently read from versi
 Writing `release.yaml` applies only when central recording is disabled. Keep recording enabled after migration.
 
 Run `application-3scale-run` with environment `preprod` and source revision `dev` as
-before; GitOps target remains `ocp-preprod`. No approved SHA or extra run is required.
+before; GitOps target remains `preprod`. No approved SHA or extra run is required.
 Argo remains disabled. Follow the child run through `record-configuration`; launcher
 success only means creation. Recovery and repository permissions are documented in
 [Foundation records](../application-build/README-versioning.md#r2-foundation-records-10-december-2026).

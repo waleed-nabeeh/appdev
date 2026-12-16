@@ -249,8 +249,7 @@ threeScaleCi:
       applicationFile: ""
     preprod:
       sourceRevision: dev
-      # Initialize this GitOps branch from preprod before running.
-      branch: ocp-preprod
+      branch: preprod
       applicationFile: ""
 
 remoteBuild:

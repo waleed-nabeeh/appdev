@@ -27,7 +27,7 @@ check(step['env'].any? { |e| e['name'] == 'RUN_ID' && e['value'] == '$(context.p
 check(task['taskSpec']['volumes'].find { |v| v['name'] == 'git-credentials' }['secret']['secretName'] == 'git-credentials', 'Must reuse Git Secret')
 cm = after.fetch(['ConfigMap', 'release-prepare-config'])['data']
 config = YAML.safe_load(cm['config.yaml'])
-check(config['revision'] == 'ocp' && config.dig('threeScale', 'branch') == 'ocp-preprod', 'Wrong trial branches')
+check(config['revision'] == 'ocp' && config.dig('threeScale', 'branch') == 'preprod', 'Wrong trial branches')
 check(YAML.safe_load(cm['release-inputs.yaml']) == YAML.safe_load(File.read('config/release/seed/release-inputs.yaml')), 'Seed inputs drifted')
 Dir.mktmpdir('release-script') do |dir|
   path = File.join(dir, 'prepare.sh')
@@ -61,7 +61,7 @@ config = YAML.safe_load(candidate_after.fetch(['ConfigMap', 'release-prepare-con
   check(config.dig('applications', scope, 'sourceRevision') == 'preprod', 'Combined trial must preserve current application sources')
   check(config.dig('applications', scope, 'gitops', 'branch') == 'pre-production', 'Combined trial must preserve application GitOps branch')
 end
-check(config.dig('threeScale', 'branch') == 'ocp-preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale trial mapping')
+check(config.dig('threeScale', 'branch') == 'preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale trial mapping')
 puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and existing branch mappings'
 
 lifecycle_docs = lambda do |enabled|

@@ -57,7 +57,7 @@ spec.to_json.scan(/\$\(tasks\.([^.]+)\.results\.([^)]+)\)/).each do |producer, r
 end
 config = YAML.safe_load(index.fetch(['ConfigMap', 'threescale-ci-config'])['data']['config.yaml'])
 %w[dev test preprod].each do |environment|
-  expected = environment == 'preprod' ? 'ocp-preprod' : environment
+  expected = environment
   check(config['environments'][environment]['branch'] == expected, 'Wrong environment branch')
 end
 check(!config['environments'].key?('prod'), 'Trial must not publish PROD')
@@ -65,7 +65,7 @@ check(!index.key?(['Role', 'mofa-3scale-pipeline-sync']), 'Argo RBAC must be opt
 trial = render
 trial_config = YAML.safe_load(trial.find { |d| d['kind'] == 'ConfigMap' && d['metadata']['name'] == 'threescale-ci-config' }['data']['config.yaml'])
 check(trial_config.dig('argocd', 'enabled') == false, 'Argo integration must be disabled in trial')
-check(trial_config.dig('environments', 'preprod', 'branch') == 'ocp-preprod', 'Wrong isolated trial branch')
+check(trial_config.dig('environments', 'preprod', 'branch') == 'preprod', 'Wrong preprod GitOps branch')
 check(trial_config.dig('environments', 'preprod', 'valuesDirectory') == 'envs/preprod', 'Trial must retain preprod values path')
 rbac = render('--set', 'threeScaleCi.enabled=true', '--set', 'threeScaleCi.toolsImage=example.invalid/tools:test',
               '--set', 'threeScaleCi.argocd.enabled=true',
