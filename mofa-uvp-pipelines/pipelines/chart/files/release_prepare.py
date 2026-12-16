@@ -25,7 +25,18 @@ class ReleaseCatalog(Catalog):
             version = manifest['release']['id']
             require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}', version), 'Invalid production release version')
             record = {'runId': run_id, 'requestHash': fingerprint(manifest), 'manifest': manifest}
-            self.write({'requests/' + run_id + '.yaml': record, 'promotions/' + version + '.yaml': record})
+            try:
+                self.write({'requests/' + run_id + '.yaml': record, 'promotions/' + version + '.yaml': record})
+            except ValueError as error:
+                if 'conflicts with an existing immutable' not in str(error):
+                    raise
+                existing = self.read('promotions/' + version + '.yaml')
+                if existing and existing.get('runId') != run_id:
+                    owner = str(existing.get('runId', 'unknown'))
+                    require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', owner), 'Invalid existing production preparation identity')
+                    raise ValueError('PROD release ' + version + ' is already reserved by Prepare run UID ' + owner +
+                                     '; use its existing approval PR and release execution. A fresh Prepare cannot replace the same dated release') from None
+                raise
             return record
         for _ in range(10):
             with tempfile.TemporaryDirectory(prefix='release-reserve-') as directory:
