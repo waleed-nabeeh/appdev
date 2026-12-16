@@ -30,7 +30,7 @@ spec:
   params:
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: "", description: Optional confirmation of the mapped source branch; leave empty for automatic selection.}
-    - {name: source-release-version, type: string, default: "", description: For prod only, completed preprod product RC X.Y.Z-rc.N.}
+    - {name: source-release-version, type: string, default: "", description: "For prod only, completed preprod product RC X.Y.Z-rc.N."}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:

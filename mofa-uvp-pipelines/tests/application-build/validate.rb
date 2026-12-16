@@ -18,11 +18,20 @@ check(keys.uniq.size == keys.size, 'Duplicate resources in combined values rende
 get = lambda do |kind, name|
   documents.find { |d| d['kind'] == kind && d.dig('metadata', 'name') == name } || raise("Missing #{kind}/#{name}")
 end
+def check_parameter_schema(parameters, owner)
+  parameters.each do |parameter|
+    unknown = parameter.keys - %w[name type description default properties enum]
+    check(unknown.empty?, "Unknown parameter schema fields in #{owner}/#{parameter['name']}: #{unknown.join(', ')}")
+    check(!parameter.key?('description') || parameter['description'].is_a?(String), "Parameter description must be a string in #{owner}")
+  end
+end
 tasks = documents.select { |d| d['kind'] == 'Task' }.to_h { |d| [d['metadata']['name'], d['spec']] }
 documents.select { |d| d['kind'] == 'Pipeline' }.each do |pipeline|
   spec = pipeline['spec']
+  check_parameter_schema(spec.fetch('params', []), pipeline['metadata']['name'])
   spec.fetch('tasks', []).each do |task|
     definition = task['taskSpec'] || tasks.fetch(task.dig('taskRef', 'name'))
+    check_parameter_schema(definition.fetch('params', []), task['name'])
     supplied = task.fetch('params', []).map { |p| p['name'] }
     declared = definition.fetch('params', []).map { |p| p['name'] }
     check((supplied - declared).empty?, "Unknown param in #{task['name']}")
