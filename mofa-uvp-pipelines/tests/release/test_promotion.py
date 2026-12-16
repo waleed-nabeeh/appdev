@@ -248,6 +248,23 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'16 MiB size limit'):
             rp.read_yaml(oversized,label='Existing PROD openapi.yaml',max_bytes=16 * 1024 * 1024)
 
+    def test_external_prod_deployment_needs_no_argo_file_and_records_exact_handoff(self):
+        directory, path, _ = self.separate_prod_target()
+        self.f.git(self.f.gitops,'rm',str(path.relative_to(self.f.gitops)))
+        self.f.git(self.f.gitops,'commit','-qm','external Argo ownership')
+        self.config['promotion']['foundation']['applicationFile'] = ''
+        before = self.f.git(self.f.gitops,'rev-parse','prod')
+        self.propose()
+        record = life.execute(self.config,43,EXEC,'prod-executor',Cluster(),self.API)
+        foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
+        self.assertEqual(foundation['promotionStatus'],'validated')
+        self.assertEqual(foundation['promotion']['chartDigest'],foundation['chartDigest'])
+        self.assertEqual(foundation['promotion']['gitopsCommit'],before)
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertFalse(path.exists())
+        self.assertNotIn('applicationHash',foundation['promotion']['target'])
+        self.assertNotIn('externalDeployments',record)
+
     def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
         del self.config['promotion']['foundation']
         with self.assertRaisesRegex(ValueError, 'no implicit preprod fallback'):

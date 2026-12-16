@@ -239,7 +239,7 @@ threeScaleCi:
       reuseEnvironment: ""
       branch: prod
       valuesDirectory: envs/prod
-      applicationFile: applications/mofa-3scale-prod.yaml
+      applicationFile: ""
   environments:
     dev:
       sourceRevision: dev

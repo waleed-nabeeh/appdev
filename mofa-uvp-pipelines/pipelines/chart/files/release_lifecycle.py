@@ -320,7 +320,7 @@ def main():
             record = execute(config, pr_id, os.environ['RUN_ID'], os.environ['RUN_NAME'], cluster, expected_merge=merge or None)
         Path('/tekton/results/release-version').write_text(record['approval']['releaseId'])
         Path('/tekton/results/execution-record').write_text('releases/executions/' + record['approval']['releaseId'] + '/' + record['environment'] + '.yaml')
-        print('Approved release recorded: ' + record['approval']['releaseId'] + '; GitOps updated, Argo health not checked', flush=True)
+        print('Approved release recorded: ' + record['approval']['releaseId'] + '; status: ' + record['status'] + '; deployment health not checked', flush=True)
 
 
 if __name__ == '__main__':

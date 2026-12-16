@@ -64,12 +64,13 @@ Only selected image references are changed; environment-specific settings are pr
 Existing promotion concurrency/source-change guards remain active and can reject a source
 file which moved after its approved revision. Inspect that failure rather than rebuilding.
 
-3scale PROD promotion uses the separate `3scale-gitops/prod` branch, `envs/prod`
-and `applications/mofa-3scale-prod.yaml`. Prepare captures this existing target's commit,
-values hashes and Application hash. Execution verifies the approved chart digest and
-updates only the Git-managed Application's chart reference. It preserves production
-values/project/destination and performs no chart rebuild or Argo API call. Missing or
-changed production inputs fail before promotion children start. See [PROD prerequisites](../3scale/README.md#prod-branch-prerequisites).
+3scale PROD promotion uses the separate `3scale-gitops/prod` branch and `envs/prod`.
+Argo deployment is managed outside this pipeline. With applicationFile empty, no Argo
+Application file is required. Prepare captures the PROD configuration revision and
+values hashes; execution verifies the approved chart digest and records the exact
+artifact/configuration handoff as `validated`. It preserves PROD
+values and performs no chart rebuild, Application edit or Argo API call. See
+[PROD prerequisites](../3scale/README.md#prod-branch-prerequisites).
 
 Argo sync stays disabled. Completion means GitOps updated, not deployed/healthy.
 Production source tags, deployment health acceptance and combined DR promotion remain
