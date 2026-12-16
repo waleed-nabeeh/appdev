@@ -1,7 +1,33 @@
 # Release preparation, approval and execution
 
-Use `UnifiedVisa-Releases/ocp` as the permanent release history. Existing
+The currently configured release history is `UnifiedVisa-Releases/ocp`. Existing
 `release-inputs.yaml` provides the initial selection; it is not the Run input.
+
+## Release workflow quick reference
+
+All three flows use **application-release-prepare → independent PR approval/merge →
+automatic release workflow**. Use the selected components in release-inputs.yaml;
+application-release-run is recovery, not an additional normal release step.
+
+| Flow | Prepare inputs | After approval/merge |
+| --- | --- | --- |
+| [Normal preprod](#normal-preprod-release) | target-environment=preprod; release-type=normal; base-version=X.Y.Z; leave source-release-version and hotfix fields empty | Build selected BE/FE and 3scale from captured commits; record artifacts and update preprod GitOps |
+| [Hotfix preprod](#hotfix-release) | target-environment=preprod; release-type=hotfix; production-release-version; a hotfix branch for each selected BE/FE scope; leave base-version and source-release-version empty | Build captured hotfix commits through existing stages; selected 3scale reuses published evidence |
+| [PROD promotion](#target-environment) | target-environment=prod; source-release-version=completed RC; leave base-version and hotfix preparation fields empty | Promote the completed normal/hotfix RC's same artifacts; no rebuild |
+
+PROD inherits the source RC's release type. For a hotfix RC, release-type=hotfix is
+also accepted. Argo synchronization is disabled; deployment and health acceptance
+are performed outside these workflows.
+
+| Destination | Current GitOps mapping |
+| --- | --- |
+| BE/FE preprod | argocd/pre-production → pre-production/apps/backend.yaml and frontend.yaml |
+| BE/FE PROD | argocd/production → production/apps/backend.yaml and frontend.yaml |
+| 3scale preprod | 3scale-gitops/preprod → envs/preprod |
+| 3scale PROD | 3scale-gitops/prod → envs/prod/chart-reference.yaml; PROD values preserved |
+| Versioning and execution evidence | uvisa-versioning/master |
+
+## Normal preprod release
 
 1. Start **application-release-prepare** in devops, service account pipeline.
    Enter `target-environment: preprod` and the agreed product `base-version`,

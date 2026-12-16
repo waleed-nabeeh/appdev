@@ -1,5 +1,7 @@
 # PROD and separate manual DR promotion
 
+Normal and hotfix releases share the [approved release workflows](../release/README.md#release-workflow-quick-reference). A [hotfix](../release/README.md#hotfix-release) is built and validated in preprod first; PROD promotion consumes that completed RC without rebuilding.
+
 Use the existing release-pipeline/devops Helm installation with
 `config/application-build/values.yaml`. For an approved combined PROD release, use
 [Release Prepare → approval/merge](../release/README.md#target-environment).

@@ -1,5 +1,7 @@
 # Helm chart publication
 
+For chart consumption in an application release, follow the [normal, hotfix and PROD release workflows](../release/README.md#release-workflow-quick-reference). Publishing a chart alone does not create a product release approval PR or deploy it.
+
 Start `application-helm-chart-publish` to validate, package and publish one selected
 Helm chart to Quay. It launches the existing `application-foundation-ci` pipeline
 with the same console inputs and publication stages, followed by central artifact recording.

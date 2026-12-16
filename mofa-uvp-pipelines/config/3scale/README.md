@@ -1,5 +1,7 @@
 # 3scale Foundation pipeline
 
+For coordinated releases see the [workflow quick reference](../release/README.md#release-workflow-quick-reference). Normal preprod releases build 3scale after approval; [hotfix releases](../release/README.md#hotfix-release) use its already-published chart/configuration evidence. PROD promotion uses application-3scale-run automatically; no separate manual 3scale run is needed in the release cycle.
+
 Use **application-3scale-run** for standalone validation/publication and scoped GitOps
 updates. Its worker is **application-3scale-ci**. The approved preprod release also
 starts this worker with the pinned source/artifact/configuration from its manifest;

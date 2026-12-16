@@ -3,6 +3,11 @@
 Helm chart and configuration for Unified Visa Platform CI/CD on Red Hat OpenShift
 Pipelines, integrated with Azure DevOps, OpenShift GitOps, Quay, RHACS and RHTAS.
 
+For end-to-end delivery, use the [release workflow quick reference](config/release/README.md#release-workflow-quick-reference):
+[normal preprod release](config/release/README.md#normal-preprod-release),
+[hotfix release](config/release/README.md#hotfix-release), and
+[PROD promotion](config/release/README.md#target-environment).
+
 ## Repository structure
 
 | Directory | Contents |
@@ -24,7 +29,7 @@ name is `mofa-uvp-pipelines`; its Helm release is `release-pipeline` in namespac
 Start manual runs in OpenShift console → project **devops** → Pipelines → select
 an entry below → Start, using service account **pipeline**. Use the shared
 `config/application-build/values.yaml`. For launchers, follow the child name in the
-`pipeline-run` or `build-pipeline-run` result; launcher success confirms creation only.
+`pipeline-run` or `build-pipeline-run` result; launcher success confirms creation only. 3scale PROD promotion completes directly in application-3scale-run.
 
 | Pipeline | How to run / purpose | Detailed instructions |
 | --- | --- | --- |

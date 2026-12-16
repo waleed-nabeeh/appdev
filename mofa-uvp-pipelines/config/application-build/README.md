@@ -1,5 +1,7 @@
 # Application pipelines
 
+For coordinated releases use the [release workflow quick reference](../release/README.md#release-workflow-quick-reference): [normal preprod](../release/README.md#normal-preprod-release), [hotfix](../release/README.md#hotfix-release), or [PROD promotion](../release/README.md#target-environment). The release worker starts selected BE/FE builds automatically after PR approval; no separate manual build is needed.
+
 Install Helm chart `pipelines/chart` as release `release-pipeline` in namespace
 `devops`, using this directory's values.yaml. Keep all relative paths together.
 
