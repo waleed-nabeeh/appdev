@@ -25,16 +25,127 @@ def target_environment(config, requested):
     return requested
 
 
+def hotfix_branch(value):
+    require(isinstance(value, str) and re.fullmatch(r'hotfix/[A-Za-z0-9][A-Za-z0-9._/-]{0,150}', value) and
+            '..' not in value and '@{' not in value and '//' not in value,
+            'Use a valid hotfix/<name> source branch')
+    check = subprocess.run(['git', 'check-ref-format', '--branch', value], capture_output=True)
+    require(check.returncode == 0, 'Invalid hotfix source branch')
+    return value
+
+
+def production_baseline(config, reference, selected=None, check_gitops=False):
+    version = reference.get('releaseVersion', '')
+    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-[0-9]{4}-[0-9]{2}-[0-9]{2}', version),
+            'Hotfix requires production-release-version X.Y.Z-YYYY-MM-DD')
+    store = rp.ReleaseCatalog({**config['foundationVersioning'], 'directory':'releases'})
+    record = store.read('executions/' + version + '/prod.yaml')
+    require(record and record.get('environment') == 'prod' and record.get('status') == 'gitops-updated' and
+            record.get('approval', {}).get('releaseId') == version and record.get('approval', {}).get('manifestHash'),
+            'Hotfix requires a completed approved PROD execution record')
+    require(not reference.get('executionHash') or fingerprint(record) == reference['executionHash'],
+            'Production baseline evidence differs from the approved hotfix')
+    if check_gitops:
+        with tempfile.TemporaryDirectory(prefix='hotfix-latest-production-') as directory:
+            repo = store.checkout(Path(directory))
+            completed = []
+            for path in store.path(repo,'executions').glob('*/prod.yaml'):
+                row = rp.read_yaml(store.path(repo,str(path.relative_to(repo / store.directory))), label='PROD execution history')
+                if row.get('environment') == 'prod' and row.get('status') == 'gitops-updated':
+                    stamp = datetime.fromisoformat(row.get('completedAt','').replace('Z','+00:00'))
+                    require(stamp.tzinfo is not None, 'PROD completion timestamps must include a timezone')
+                    completed.append((stamp,row.get('approval',{}).get('releaseId','')))
+            require(completed and max(completed)[1] == version,
+                    'Hotfix must reference the latest completed PROD release')
+    for scope in ('backend','frontend'):
+        names = (selected or {}).get(scope, [])
+        if not names:
+            continue
+        rows = [c for c in record['changes'] if c.get('scope') == scope and c.get('component') in names]
+        require(len(rows) == len(names) and {c['component'] for c in rows} == set(names),
+                'Production baseline must contain every selected ' + scope + ' service')
+        settings = config['applications'][scope]
+        require(all(c.get('source', {}).get('repository') == settings['sourceRepository'] and
+                    re.fullmatch(r'[0-9a-f]{40}', c['source'].get('commit', '')) and
+                    re.fullmatch(r'sha256:[0-9a-f]{64}', c.get('imageDigest', '')) for c in rows),
+                'Production baseline lacks application source or artifact evidence')
+        if check_gitops:
+            target = config['promotion']['applications'][scope]
+            require(all(c.get('promotionTarget') == target for c in rows), 'PROD target differs from the hotfix baseline')
+            git = rp.transport(target['repository'], target['branch'])
+            with tempfile.TemporaryDirectory(prefix='hotfix-production-check-') as directory:
+                repo = git.checkout(Path(directory))
+                document = rp.read_yaml(rp.safe_path(repo,target['file']), label='Current PROD application references')
+                applications = document.get('argocd-applications', {}).get('applications', {})
+                for row in rows:
+                    image = applications.get(target['applicationPrefix'] + row['component'], {}).get('overrideValues', {}).get('image', {})
+                    require(image.get('repository') == row.get('imageRepository') and image.get('tag') == row.get('imageTag'),
+                            'Current PROD image differs from the selected hotfix baseline')
+    return record
+
+
+def hotfix_sources(config, baseline, selected, branches, pinned=None):
+    require(isinstance(branches, dict) and set(branches) == {s for s in ('backend','frontend') if selected[s]},
+            'Provide a hotfix branch for each selected BE/FE scope and leave unselected scope branches empty')
+    sources = {}
+    for scope, branch in branches.items():
+        hotfix_branch(branch)
+        settings = config['applications'][scope]
+        rows = [c for c in baseline['changes'] if c.get('scope') == scope and c['component'] in selected[scope]]
+        commits = {c['source']['commit'] for c in rows}
+        require(len(commits) == 1, 'Selected production services require one source baseline per repository')
+        base = next(iter(commits))
+        source = rp.transport(settings['sourceRepository'], branch)
+        with tempfile.TemporaryDirectory(prefix='hotfix-source-check-') as directory:
+            repo = source.checkout(Path(directory))
+            if source.git(repo,'rev-parse','--is-shallow-repository').stdout.strip() == 'true':
+                source.git(repo,'fetch','--unshallow','--no-tags','origin','refs/heads/' + branch)
+            head = (pinned or {}).get(scope, {}).get('commit') or source.git(repo,'rev-parse','HEAD').stdout.strip()
+            require(re.fullmatch(r'[0-9a-f]{40}',head), 'Invalid captured hotfix commit')
+            source.git(repo,'fetch','--no-tags','origin',head)
+            source.git(repo,'fetch','--no-tags','origin',base)
+            require(source.git(repo,'merge-base','--is-ancestor',base,head,allow_failure=True).returncode == 0,
+                    'Hotfix source does not contain the recorded PROD baseline commit')
+            require(head != base, 'Hotfix branch contains no commits beyond the PROD baseline')
+        sources[scope] = {'repository':settings['sourceRepository'],'branch':branch,'commit':head}
+    return sources
+
+
+def prepare_hotfix(config, base_version, run_id, production_version, branches, api_factory=rp.Azure):
+    target_environment(config,'preprod')
+    require(config.get('promotion',{}).get('enabled') is True, 'Hotfix preparation requires configured PROD mappings')
+    reference = {'releaseVersion':production_version}
+    record = production_baseline(config,reference)
+    major, minor, patch = map(int, production_version.split('-',1)[0].split('.'))
+    calculated = str(major) + '.' + str(minor) + '.' + str(patch + 1)
+    require(not base_version or base_version == calculated, 'Hotfix base-version must be empty or the next PROD patch ' + calculated)
+    settings = {**config, 'releaseType':'hotfix', 'hotfix':{
+        'productionBaseline':{**reference,'executionHash':fingerprint(record)}, 'branches':branches}}
+    return rp.prepare(settings,calculated,run_id,api_factory,planner=plan)
+
+
 def plan(config, inputs, commit, input_hash, scripts):
     environment = target_environment(config, config.get('environment', 'preprod'))
     require(inputs.get('release', {}).get('environment', environment) == environment,
             'Release input environment differs from target-environment; review the selection before preparing')
+    release_type = config.get('releaseType', inputs['release'].get('type','normal'))
+    require(release_type in ('normal','hotfix'), 'Choose release-type normal or hotfix')
+    require(not (inputs['release'].get('type') == 'hotfix' and release_type != 'hotfix'), 'Hotfix inputs require release-type hotfix')
+    inputs = {**inputs,'release':{**inputs['release'],'type':release_type}}
     selected = rc.validate_selection(config, inputs)
-    manifest = {'schemaVersion': 1, 'release': {'type': 'normal', 'initialBaseline': True,
+    captured = {}
+    if release_type == 'hotfix':
+        hotfix = config.get('hotfix', {})
+        baseline = production_baseline(config,hotfix.get('productionBaseline',{}),selected,check_gitops=True)
+        captured = hotfix_sources(config,baseline,selected,hotfix.get('branches',{}))
+    manifest = {'schemaVersion': 1, 'release': {'type': release_type, 'initialBaseline': True,
                 'databaseDependency': inputs['release'].get('databaseDependency', False) or bool(scripts), 'databaseScripts': scripts},
                 'inputs': {'repository': config['repository'], 'branch': config['revision'], 'commit': commit,
                            'path': config['inputsFile'], 'sha256': input_hash}, 'evidence': {}, 'changes': []}
-    if selected['foundation']:
+    if release_type == 'hotfix':
+        manifest['release']['productionBaseline'] = copy.deepcopy(config['hotfix']['productionBaseline'])
+        manifest['release']['hotfixBranches'] = copy.deepcopy(config['hotfix']['branches'])
+    if selected['foundation'] and release_type == 'normal':
         c = config['threeScale']
         source = rp.transport(c['sourceRepository'], c['sourceRevision'])
         with tempfile.TemporaryDirectory(prefix='release-foundation-source-plan-') as directory:
@@ -55,6 +166,11 @@ def plan(config, inputs, commit, input_hash, scripts):
             'source':{'repository':c['sourceRepository'], 'branch':c['sourceRevision'], 'commit':source_commit},
             'configuration':{'repository':c['gitopsRepository'], 'branch':c['branch'], 'directory':c['valuesDirectory'],
                              'commit':target_commit, 'files':hashes}, 'changeType':'initial'})
+    if selected['foundation'] and release_type == 'hotfix':
+        foundation_inputs = {'release':{**inputs['release'],'type':'normal'},
+                             'changes':[{'type':'application-foundation','component':'3scale'}]}
+        published = rp.collect(config,foundation_inputs,commit,input_hash,scripts,require_source_head=False)
+        manifest['changes'].extend(published['changes'])
     manifest['release']['workflow'] = 'approval-first'
     manifest['release']['environment'] = environment
     manifest['evidence']['versioningRevision'] = config['foundationVersioning']['revision']
@@ -62,14 +178,18 @@ def plan(config, inputs, commit, input_hash, scripts):
         if not selected[scope]:
             continue
         settings = config['applications'][scope]
-        source = rp.transport(settings['sourceRepository'], settings['sourceRevision'])
-        with tempfile.TemporaryDirectory(prefix='release-plan-') as directory:
-            head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,
-                              'refs/heads/' + settings['sourceRevision']).stdout.split()
-        require(len(head) == 2 and re.fullmatch(r'[0-9a-f]{40}', head[0]), 'Cannot capture application source')
+        if release_type == 'hotfix':
+            source_info = captured[scope]
+        else:
+            source = rp.transport(settings['sourceRepository'], settings['sourceRevision'])
+            with tempfile.TemporaryDirectory(prefix='release-plan-') as directory:
+                head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url,
+                                  'refs/heads/' + settings['sourceRevision']).stdout.split()
+            require(len(head) == 2 and re.fullmatch(r'[0-9a-f]{40}', head[0]), 'Cannot capture application source')
+            source_info = {'repository':settings['sourceRepository'],'branch':settings['sourceRevision'],'commit':head[0]}
         for name in selected[scope]:
             manifest['changes'].append({'type': 'application', 'scope': scope, 'component': name,
-                'source': {'repository': settings['sourceRepository'], 'branch': settings['sourceRevision'], 'commit': head[0]},
+                'source': copy.deepcopy(source_info),
                 'buildEnvironment': settings['env'], 'imageRepository': settings['imageRepository'],
                 'configuration': copy.deepcopy(settings['gitops'])})
     return manifest
@@ -174,12 +294,22 @@ def approved(config, pr_id, api_factory=rp.Azure):
                 'Merged manifest differs from the approved source or immutable reservation')
     inputs = {'release': manifest['release'], 'changes': manifest['changes']}
     selected = rc.validate_selection(config, inputs)
+    is_hotfix = manifest['release'].get('type') == 'hotfix'
+    if is_hotfix and not promotion:
+        production_baseline(config,manifest['release'].get('productionBaseline',{}),selected)
+        baseline_version = manifest['release']['productionBaseline']['releaseVersion'].split('-',1)[0]
+        major, minor, patch = map(int,baseline_version.split('.'))
+        require(version.startswith(str(major) + '.' + str(minor) + '.' + str(patch+1) + '-rc.'),
+                'Hotfix RC must use the next production patch')
+        require(set(manifest['release'].get('hotfixBranches',{})) == {s for s in ('backend','frontend') if selected[s]},
+                'Approved hotfix scope/branch mapping differs')
     for scope in (() if promotion else ('backend', 'frontend')):
         rows = [c for c in manifest['changes'] if c.get('scope') == scope]
         settings = config['applications'][scope]
+        branch = hotfix_branch(manifest['release']['hotfixBranches'][scope]) if is_hotfix and rows else settings['sourceRevision']
         require(all(c.get('configuration') == settings['gitops'] and c.get('buildEnvironment') == settings['env'] and
                     c.get('imageRepository') == settings['imageRepository'] and
-                    c['source']['repository'] == settings['sourceRepository'] and c['source']['branch'] == settings['sourceRevision'] and
+                    c['source']['repository'] == settings['sourceRepository'] and c['source']['branch'] == branch and
                     re.fullmatch(r'[0-9a-f]{40}', c['source']['commit']) for c in rows), 'Application source mapping differs from approved plan')
         require(len({fingerprint(c['source']) for c in rows}) <= 1, 'One scope cannot have multiple source revisions')
     evidence = {'prId': str(pr_id), 'manifestRepository': config['repository'], 'manifestPath': path,
@@ -284,6 +414,12 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
                 c.get('build', {}).get('runId') for c in previous.get('changes', [])),
                 'Completed release predates approved 3scale execution; prepare a new release')
         return previous
+    if manifest['release'].get('type') == 'hotfix':
+        baseline = production_baseline(config,manifest['release']['productionBaseline'],selected,check_gitops=True)
+        pinned = {scope:next(c['source'] for c in manifest['changes'] if c.get('scope') == scope)
+                  for scope in ('backend','frontend') if selected[scope]}
+        require(hotfix_sources(config,baseline,selected,manifest['release']['hotfixBranches'],pinned) == pinned,
+                'Approved hotfix source mapping differs')
     # One owner per approved candidate prevents concurrent rebuild/redeployment.
     store.write({'claims/' + version + '/' + environment + '.yaml': {'approval': evidence, 'runId': run_id, 'runName': run_name}})
     foundation = foundation_preflight(config, manifest)
@@ -320,6 +456,9 @@ def execute(config, pr_id, run_id, run_name, cluster, api_factory=rp.Azure,
               'approval': evidence, 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': completed_manifest['changes'],
               'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
+    if manifest['release'].get('type') == 'hotfix':
+        record['releaseType'] = 'hotfix'
+        record['productionBaseline'] = copy.deepcopy(manifest['release']['productionBaseline'])
     store.write({key: record})
     return record
 
@@ -331,7 +470,16 @@ def main():
         environment = target_environment(config, os.environ.get('TARGET_ENVIRONMENT', config.get('environment', 'preprod')))
         config = {**config, 'environment': environment}
         print('Preparing release for environment: ' + environment, flush=True)
+        release_type = os.environ.get('RELEASE_TYPE','normal')
+        require(release_type in ('normal','hotfix'),'Choose release-type normal or hotfix')
+        branches = {scope:os.environ.get(scope.upper() + '_HOTFIX_BRANCH','') for scope in ('backend','frontend')}
+        branches = {scope:value for scope,value in branches.items() if value}
+        production_version = os.environ.get('PRODUCTION_RELEASE_VERSION','')
+        require(release_type == 'hotfix' or not (branches or production_version),
+                'Production baseline and hotfix branch inputs require release-type hotfix')
+        config = {**config,'releaseType':release_type}
         if environment == 'prod':
+            require(not (branches or production_version),'For PROD use source-release-version and leave hotfix preparation fields empty')
             import release_promotion
             source_version = os.environ.get('SOURCE_RELEASE_VERSION', '')
             require(not os.environ.get('BASE_VERSION') or os.environ['BASE_VERSION'] == source_version.split('-rc.')[0],
@@ -339,7 +487,10 @@ def main():
             result = release_promotion.prepare(config, os.environ.get('SOURCE_RELEASE_VERSION', ''), os.environ['RUN_ID'])
         else:
             require(not os.environ.get('SOURCE_RELEASE_VERSION'), 'source-release-version is only used for PROD promotion')
-            result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
+            if release_type == 'hotfix':
+                result = prepare_hotfix(config,os.environ.get('BASE_VERSION',''),os.environ['RUN_ID'],production_version,branches)
+            else:
+                result = rp.prepare(config, os.environ['BASE_VERSION'], os.environ['RUN_ID'], planner=plan)
         for name, value in result.items():
             (Path('/tekton/results') / name).write_text(value)
     else:

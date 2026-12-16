@@ -188,8 +188,62 @@ with the webhook. No automatic branch deletion is performed.
 
 Argo synchronization remains disabled. Success means GitOps updated and evidence
 recorded, not deployed/healthy. Unit testing remains disabled by request. This is
-still the initial normal-release trial; combined DR, hotfix and full Foundation deployment
+supports normal and hotfix preparation; combined DR and full Foundation deployment
 acceptance remain separate work.
+
+## Hotfix release
+
+Use the existing application-release-prepare; no separate hotfix pipeline is needed.
+First create the hotfix source branch in each affected BE/FE repository from its
+approved production source commit and commit the fix. Select the affected services
+in the existing release-inputs.yaml. Normal release inputs may retain type: normal;
+the explicit Prepare release-type selects hotfix mode for this run.
+
+Example inputs (replace the production identifier with the actual recorded baseline):
+
+```text
+target-environment: preprod
+release-type: hotfix
+production-release-version: 1.0.0-2026-12-15
+backend-hotfix-branch: hotfix/1.0.1
+frontend-hotfix-branch: hotfix/1.0.1
+base-version: empty
+source-release-version: empty
+```
+
+Leave the branch empty for an unselected application scope. Backend and frontend
+may use different hotfix branch names. Prepare calculates the next production patch,
+e.g. 1.0.0 -> 1.0.1-rc.N; an explicit base-version must match that next patch.
+It reuses the existing atomic RC counter, so later attempts reserve the next RC.
+
+The production baseline must be the latest completed approved PROD execution in
+versioning, must contain source/image evidence for every selected BE/FE service,
+and must match those services' current PROD GitOps image references. Missing baseline
+evidence is rejected; Prepare does not fabricate a production baseline. Argo is
+external, so the release owner must confirm this desired-state baseline is deployed.
+Each source branch must be named hotfix/<name>, contain its recorded PROD source
+commit in its history, and include at least one additional commit. The ancestry
+check does not determine which commits a team intended to include; reviewers must
+review the whole captured hotfix revision. General automatic component delta
+detection remains separate from these checks.
+
+Prepare pins the exact source commits and production evidence in the approval PR.
+After independent approval and merge, the existing release worker rechecks PROD
+references and creates release/<patch>-rc.N from those captured commits. Later
+commits added to the hotfix branch are not included. The selected BE/FE build,
+scan, sign and GitOps stages run normally. If 3scale is selected, hotfix preparation
+uses its already-published chart/configuration records and retains exact replay
+checks; publish Foundation changes through their established chart process first.
+No hotfix branch for Foundation repositories is invented by the release pipeline.
+
+After preprod validation, run Prepare with target-environment: prod and
+source-release-version: <completed-hotfix-RC>. Set release-type: hotfix (or retain
+the normal default for automatic type selection) and leave all hotfix branch and
+production baseline fields empty. The PROD plan inherits the hotfix classification
+from the completed RC. Approve and merge. Existing promotion pipelines reuse the
+same image/chart digests without rebuilding, and retain the production baseline
+reference in the execution record. Argo deployment, post-deployment production tags
+and propagation back to normal development branches remain separate activities.
 
 ## Component selection
 

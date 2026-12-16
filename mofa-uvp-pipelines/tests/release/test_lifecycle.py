@@ -365,5 +365,237 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(record['manifest']['release']['id'],'2.0.0-rc.8')
 
 
+
+
+class HotfixTest(unittest.TestCase):
+    def setUp(self):
+        self.owner = LifecycleTest()
+        self.owner.setUp()
+        self.addCleanup(self.owner.doCleanups)
+        self.f, self.config = self.owner.f, self.owner.config
+        self.plan_id = 'abababab-abab-abab-abab-abababababab'
+        self.production = '1.0.0-2026-12-15'
+        self.branches = {'backend':'hotfix/backend-1.0.1','frontend':'hotfix/frontend-1.0.1'}
+        self.config['promotion'] = {'enabled':True,'applications':{}}
+        changes = []
+        for scope, service in [('backend','acl-service'),('frontend','admin-portal')]:
+            target = {'repository':self.f.urls['gitops'],'branch':'production','file':'production/'+scope+'.yaml',
+                      'sourceRevision':'ocp-preprod','sourceFile':scope+'.yaml','applicationPrefix':'prod-'}
+            self.config['promotion']['applications'][scope] = target
+            changes.append({'type':'application','scope':scope,'component':service,
+                'source':{'repository':self.f.urls['source'],'branch':'release/1.0.0-rc.1','commit':self.f.source_commit},
+                'imageRepository':'registry.invalid/devops/'+service,'imageTag':'1.0.0-rc.1',
+                'imageDigest':'sha256:'+'e'*64,'promotionTarget':target})
+        self.config['promotion']['foundation'] = {'reuseEnvironment':'preprod','repository':self.f.urls['gitops'],
+                                                   'branch':'ocp-preprod','directory':'envs/preprod'}
+        self.baseline = {'environment':'prod','status':'gitops-updated','sourceRelease':'1.0.0-rc.1',
+            'completedAt':'2026-12-15T12:00:00+00:00','approval':{'releaseId':self.production,'manifestHash':'a'*64},'changes':changes}
+        self.store = self.f.local_catalog({**self.config['foundationVersioning'],'directory':'releases'},self.f.original_release_class)
+        self.store.write({'executions/'+self.production+'/prod.yaml':self.baseline})
+        self.f.git(self.f.gitops,'checkout','-b','production')
+        for row in changes:
+            path = self.f.gitops/row['promotionTarget']['file']
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(yaml.safe_dump({'argocd-applications':{'applications':{'prod-'+row['component']:{
+                'overrideValues':{'image':{'repository':row['imageRepository'],'tag':row['imageTag']}}}}}}))
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','production baseline references')
+        self.f.git(self.f.gitops,'checkout','ocp-preprod')
+        for scope, branch in self.branches.items():
+            if scope == 'frontend':
+                self.f.git(self.f.source,'branch',branch,self.branches['backend'])
+                continue
+            self.f.git(self.f.source,'checkout','-b',branch,self.f.source_commit)
+            (self.f.source/'hotfix.txt').write_text(branch)
+            self.f.git(self.f.source,'add','.')
+            self.f.git(self.f.source,'commit','-qm','hotfix source change')
+            self.f.git(self.f.source,'checkout','dev')
+        owner = self.owner
+        self.archived_prs = {}
+        fixture = self
+        class API(owner.API):
+            def proposal(self,*args):
+                return 43
+            def call(self,method,path,body=None,query=None):
+                prs = {**fixture.archived_prs,owner.pr['pullRequestId']:owner.pr}
+                if path == '/pullrequests':
+                    return {'value':[copy.deepcopy(pr) for pr in prs.values()
+                        if pr['sourceRefName'] == query['searchCriteria.sourceRefName']]}
+                if path.startswith('/pullrequests/'):
+                    return copy.deepcopy(prs[int(path.rsplit('/',1)[1])])
+                return super().call(method,path,body,query)
+        self.API = API
+
+    def prepare(self, base='', branches=None):
+        return life.prepare_hotfix(self.config,base,self.plan_id,self.production,
+                                   self.branches if branches is None else branches,self.f.API)
+
+    def approve(self):
+        result = self.prepare()
+        self.f.git(self.f.release,'merge','--no-ff','release/proposals/'+self.plan_id,'-m','approved hotfix')
+        self.owner.pr.update(sourceRefName='refs/heads/release/proposals/'+self.plan_id,
+            lastMergeSourceCommit={'commitId':result['manifest-commit']},
+            lastMergeCommit={'commitId':self.f.git(self.f.release,'rev-parse','HEAD')})
+        return result
+
+    def test_prepare_calculates_patch_pins_each_hotfix_source_and_preserves_normal_sources(self):
+        result = self.prepare()
+        self.assertEqual(result['release-version'],'1.0.1-rc.1')
+        manifest = self.store.request(self.plan_id)['manifest']
+        self.assertEqual(manifest['release']['type'],'hotfix')
+        self.assertEqual(manifest['release']['productionBaseline']['executionHash'],rp.fingerprint(self.baseline))
+        for scope, branch in self.branches.items():
+            row = next(c for c in manifest['changes'] if c.get('scope') == scope)
+            self.assertEqual(row['source']['branch'],branch)
+            self.assertEqual(row['source']['commit'],self.f.git(self.f.source,'rev-parse',branch))
+            self.assertEqual(self.config['applications'][scope]['sourceRevision'],'dev')
+        foundation = next(c for c in manifest['changes'] if c['type']=='application-foundation')
+        self.assertNotIn('buildAfterApproval',foundation)
+        self.assertEqual(foundation['chartDigest'],self.f.artifact['digest'])
+        self.assertEqual(self.prepare(),result)
+
+    def test_patch_override_and_missing_production_baseline_are_rejected(self):
+        with self.assertRaisesRegex(ValueError,'next PROD patch 1.0.1'):
+            self.prepare('9.9.9')
+        with self.assertRaisesRegex(ValueError,'completed approved PROD'):
+            life.prepare_hotfix(self.config,'',self.plan_id,'9.0.0-2026-12-15',self.branches,self.f.API)
+        self.assertIsNone(self.store.request(self.plan_id))
+
+    def test_invalid_missing_unrelated_and_empty_hotfix_branches_are_rejected(self):
+        self.f.git(self.f.source,'branch','hotfix/empty',self.f.source_commit)
+        root = self.f.git(self.f.source,'rev-list','--max-parents=0','HEAD')
+        self.f.git(self.f.source,'checkout','-b','hotfix/unrelated',root)
+        (self.f.source/'unrelated.txt').write_text('unrelated history')
+        self.f.git(self.f.source,'add','.')
+        self.f.git(self.f.source,'commit','-qm','not based on production')
+        self.f.git(self.f.source,'checkout','dev')
+        for branches in ({'backend':self.branches['backend']},
+                         {**self.branches,'backend':'dev'},
+                         {**self.branches,'backend':'hotfix/../../bad'},
+                         {**self.branches,'backend':'hotfix/empty'},
+                         {**self.branches,'backend':'hotfix/unrelated'}):
+            with self.subTest(branches=branches),self.assertRaises(ValueError):
+                self.prepare(branches=branches)
+        self.assertIsNone(self.store.request(self.plan_id))
+
+    def test_independent_repository_sources_and_shallow_hotfix_history(self):
+        frontend = self.f.root/'frontend-hotfix-source'
+        self.f.git(self.f.root,'clone','--no-hardlinks',str(self.f.source),str(frontend))
+        self.f.git(frontend,'config','user.name','Test')
+        self.f.git(frontend,'config','user.email','test@example.invalid')
+        self.f.git(frontend,'checkout','-b',self.branches['frontend'],self.f.source_commit)
+        (frontend/'frontend-fix.txt').write_text('independent frontend fix')
+        self.f.git(frontend,'add','.')
+        self.f.git(frontend,'commit','-qm','frontend hotfix')
+        url = 'https://azure.invalid/Org/Project/_git/frontend-hotfix'
+        self.f.remotes[url] = frontend
+        self.config['applications']['frontend']['sourceRepository'] = url
+        commands = []
+        def transport(repository,revision):
+            store = self.f.local_catalog({'repository':repository,'revision':revision})
+            if repository == url:
+                store.url = frontend.as_uri()
+                original = store.git
+                def git(directory,*args,**kwargs):
+                    commands.append(args)
+                    return original(directory,*args,**kwargs)
+                store.git = git
+            return store
+        selected = candidate_tests.rc.validate_selection(self.config,self.owner.fixture.inputs)
+        with patch.object(rp,'transport',side_effect=transport):
+            sources = life.hotfix_sources(self.config,self.baseline,selected,self.branches)
+        self.assertEqual(sources['frontend']['repository'],url)
+        self.assertNotEqual(sources['frontend']['commit'],sources['backend']['commit'])
+        self.assertTrue(any('--unshallow' in command for command in commands))
+
+    def test_changed_prod_references_or_newer_baseline_block_prepare(self):
+        self.f.git(self.f.gitops,'checkout','production')
+        path = self.f.gitops/'production/backend.yaml'
+        path.write_text(path.read_text().replace('1.0.0-rc.1','1.0.0-rc.2'))
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','another production artifact')
+        with self.assertRaisesRegex(ValueError,'Current PROD image differs'):
+            self.prepare()
+        newer = copy.deepcopy(self.baseline)
+        newer['completedAt'] = '2026-12-16T12:00:00+00:00'
+        newer['approval']['releaseId'] = '1.0.1-2026-12-16'
+        self.store.write({'executions/1.0.1-2026-12-16/prod.yaml':newer})
+        with self.assertRaisesRegex(ValueError,'latest completed PROD'):
+            self.prepare()
+
+    def hotfix_execution(self):
+        self.fixture = self.owner.fixture
+        self.fixture.record_applications()
+        repo = self.f.remotes[self.f.urls['versioning']]
+        saved = copy.deepcopy(self.fixture.saved)
+        for scope, uid in [('backend',candidate_tests.BACK),('frontend',candidate_tests.FRONT)]:
+            commit = self.f.git(self.f.source,'rev-parse',self.branches[scope])
+            saved['sources'][scope]['commit'] = commit
+            path = repo/('environments/preprod/runs/preprod/'+scope+'-'+uid+'.yaml')
+            record = yaml.safe_load(path.read_text())
+            record.update(sourceRevision='release/1.0.1-rc.1',sourceCommit=commit)
+            path.write_text(yaml.safe_dump(record))
+        self.f.git(repo,'add','.')
+        self.f.git(repo,'commit','-qm','hotfix build evidence')
+        return candidate_tests.Cluster(saved,self.fixture.foundation)
+
+    def test_approval_builds_exact_hotfix_commits_even_if_branches_advance(self):
+        self.approve()
+        cluster = self.hotfix_execution()
+        pinned = {s:self.f.git(self.f.source,'rev-parse',b) for s,b in self.branches.items()}
+        branch = self.branches['backend']
+        self.f.git(self.f.source,'checkout',branch)
+        (self.f.source/'later.txt').write_text('not approved')
+        self.f.git(self.f.source,'add','.')
+        self.f.git(self.f.source,'commit','-qm','later unapproved branch advance')
+        self.f.git(self.f.source,'checkout','dev')
+        with patch.object(life,'foundation_preflight',side_effect=lambda c,m:[x for x in m['changes'] if x['type']=='application-foundation']):
+            record = life.execute_version(self.config,'1.0.1-rc.1',EXEC,'hotfix-executor',cluster,self.API)
+        self.assertEqual(record['releaseType'],'hotfix')
+        for scope, commit in pinned.items():
+            self.assertEqual(self.owner.refs['refs/heads/release/1.0.1-rc.1'],pinned['frontend'])
+            row = next(c for c in record['changes'] if c.get('scope')==scope)
+            self.assertEqual(row['source']['commit'],commit)
+            self.assertEqual(row['source']['branch'],'release/1.0.1-rc.1')
+        self.assertEqual(record['productionBaseline']['releaseVersion'],self.production)
+        import release_promotion as promotion
+        import test_promotion as promotion_tests
+        self.archived_prs[42] = copy.deepcopy(self.owner.pr)
+        prod_plan = 'cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd'
+        result = promotion.prepare({**self.config,'environment':'prod','releaseType':'hotfix'},'1.0.1-rc.1',prod_plan,self.API)
+        self.f.git(self.f.release,'merge','--no-ff','release/proposals/'+prod_plan,'-m','approved hotfix production')
+        self.owner.pr.update(pullRequestId=43,sourceRefName='refs/heads/release/proposals/'+prod_plan,
+            lastMergeSourceCommit={'commitId':result['manifest-commit']},
+            lastMergeCommit={'commitId':self.f.git(self.f.release,'rev-parse','HEAD')})
+        prod_cluster = promotion_tests.Cluster(foundation=lambda run:promotion.run_foundation(
+            self.config,'1.0.1-rc.1',run['metadata']['uid'],run['metadata']['name'],result['release-version'],
+            'dddddddd-dddd-dddd-dddd-dddddddddddd',self.API))
+        with patch.object(life,'foundation_preflight',side_effect=lambda c,m:[x for x in m['changes'] if x['type']=='application-foundation']):
+            promoted = life.execute_version(self.config,result['release-version'],
+                'dddddddd-dddd-dddd-dddd-dddddddddddd','hotfix-prod',prod_cluster,self.API)
+        self.assertEqual(promoted['releaseType'],'hotfix')
+        self.assertEqual(promoted['sourceRelease'],'1.0.1-rc.1')
+        self.assertEqual({c['component']:c.get('imageDigest',c.get('chartDigest')) for c in promoted['changes']},
+                         {c['component']:c.get('imageDigest',c.get('chartDigest')) for c in record['changes']})
+        self.assertTrue(all('build' not in x['spec']['pipelineRef']['name'] for x in prod_cluster.objects.values()))
+
+    def test_unapproved_or_changed_production_baseline_starts_no_children(self):
+        self.approve()
+        cluster = self.hotfix_execution()
+        self.owner.pr['status'] = 'active'
+        with self.assertRaises(ValueError):
+            life.execute(self.config,42,EXEC,'blocked-hotfix',cluster,self.API)
+        self.owner.pr['status'] = 'completed'
+        self.f.git(self.f.gitops,'checkout','production')
+        path = self.f.gitops/'production/backend.yaml'
+        path.write_text(path.read_text().replace('1.0.0-rc.1','1.0.0-rc.2'))
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','production moved after approval')
+        with self.assertRaisesRegex(ValueError,'Current PROD image differs'):
+            life.execute(self.config,42,EXEC,'blocked-hotfix',cluster,self.API)
+        self.assertEqual(cluster.calls,[])
+        self.assertEqual(self.owner.refs,{})
+
+
 if __name__ == '__main__':
     unittest.main()

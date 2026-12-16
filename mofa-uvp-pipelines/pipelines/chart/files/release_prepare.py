@@ -193,7 +193,8 @@ def collect(config, inputs, input_commit, input_hash, database_scripts=None, fou
     release = inputs.get('release', {})
     database_scripts = database_scripts or []
     require(release.get('initialBaseline') is True, 'This increment requires explicit initialBaseline: true; production-delta handling is not enabled')
-    require(release.get('type', 'normal') == 'normal', 'Hotfix preparation is not enabled')
+    require(release.get('type', 'normal') == 'normal' or (release.get('type') == 'hotfix' and foundation_run is not None),
+            'Hotfix Foundation inputs require approved execution evidence')
     require(type(release.get('databaseDependency', False)) is bool, 'databaseDependency must be a boolean')
     changes = selection(inputs)
     require(isinstance(changes, list) and len(changes) == 1 and
@@ -339,6 +340,9 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
 
 if __name__ == '__main__':
     try:
+        require(os.environ.get('RELEASE_TYPE','normal') == 'normal' and not any(os.environ.get(k) for k in
+                ('PRODUCTION_RELEASE_VERSION','BACKEND_HOTFIX_BRANCH','FRONTEND_HOTFIX_BRANCH')),
+                'Hotfix preparation requires releaseLifecycle.enabled')
         configuration = read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'), label='Mounted release configuration')
         result = prepare(configuration, os.environ.get('BASE_VERSION', ''), os.environ['RUN_ID'])
         for name, value in result.items():

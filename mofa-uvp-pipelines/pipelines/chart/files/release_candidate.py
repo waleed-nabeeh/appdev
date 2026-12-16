@@ -13,8 +13,8 @@ from foundation_versioning import Catalog, fingerprint, require
 
 
 def validate_selection(config, inputs):
-    require(inputs.get('release', {}).get('initialBaseline') is True and inputs['release'].get('type', 'normal') == 'normal',
-            'Combined coordinator currently supports the explicit initial normal trial')
+    require(inputs.get('release', {}).get('initialBaseline') is True and inputs['release'].get('type', 'normal') in ('normal','hotfix'),
+            'Release selection requires an initial baseline and normal or hotfix type')
     require(type(inputs['release'].get('databaseDependency', False)) is bool, 'databaseDependency must be a boolean')
     selected = {'backend': [], 'frontend': [], 'foundation': []}
     for change in rp.selection(inputs):
@@ -80,6 +80,7 @@ def checkpoint(config, base_version, run_id, run_name, cluster, seed_path=Path('
         path = rp.safe_path(repo, config['inputsFile'])
         inputs = rp.stage_test_inputs(path, seed_path) if config.get('seedTestInputs', False) else rp.read_yaml(path, label='ocp release-inputs.yaml')
         selected = validate_selection(config, inputs)
+        require(inputs['release'].get('type','normal') == 'normal', 'Hotfix must use approval-first release preparation')
         saved = {'identity': identity, 'inputsCommit': release.git(repo, 'rev-parse', 'HEAD').stdout.strip(),
                  'inputsHash': fingerprint(inputs), 'selected': selected, 'sources': {}}
         if config.get('seedTestInputs', False):

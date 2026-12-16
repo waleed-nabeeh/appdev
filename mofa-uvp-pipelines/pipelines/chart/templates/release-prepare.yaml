@@ -139,7 +139,11 @@ spec:
     - name: base-version
       type: string
       default: ""
-      description: Agreed product X.Y.Z; the pipeline reserves the next X.Y.Z-rc.N in versioning. No manual source SHA.
+      description: Normal release product X.Y.Z; leave empty for hotfix to calculate the next production patch RC.
+    - {name: release-type, type: string, default: normal, description: normal or hotfix; PROD inherits the type from its completed source RC.}
+    - {name: production-release-version, type: string, default: "", description: For hotfix preparation the completed PROD release X.Y.Z-YYYY-MM-DD.}
+    - {name: backend-hotfix-branch, type: string, default: "", description: For hotfix preparation the selected backend hotfix/name branch.}
+    - {name: frontend-hotfix-branch, type: string, default: "", description: For hotfix preparation the selected frontend hotfix/name branch.}
   results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
     - {name: {{ $name }}, value: $(tasks.prepare-release.results.{{ $name }})}
@@ -151,11 +155,19 @@ spec:
         - {name: base-version, value: $(params.base-version)}
         - {name: target-environment, value: $(params.target-environment)}
         - {name: source-release-version, value: $(params.source-release-version)}
+        - {name: release-type, value: $(params.release-type)}
+        - {name: production-release-version, value: $(params.production-release-version)}
+        - {name: backend-hotfix-branch, value: $(params.backend-hotfix-branch)}
+        - {name: frontend-hotfix-branch, value: $(params.frontend-hotfix-branch)}
       taskSpec:
         params:
           - {name: base-version, type: string}
           - {name: target-environment, type: string}
           - {name: source-release-version, type: string}
+          - {name: release-type, type: string}
+          - {name: production-release-version, type: string}
+          - {name: backend-hotfix-branch, type: string}
+          - {name: frontend-hotfix-branch, type: string}
         results:
 {{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
           - name: {{ $name }}
@@ -175,6 +187,10 @@ spec:
               - {name: BASE_VERSION, value: $(params.base-version)}
               - {name: TARGET_ENVIRONMENT, value: $(params.target-environment)}
               - {name: SOURCE_RELEASE_VERSION, value: $(params.source-release-version)}
+              - {name: RELEASE_TYPE, value: $(params.release-type)}
+              - {name: PRODUCTION_RELEASE_VERSION, value: $(params.production-release-version)}
+              - {name: BACKEND_HOTFIX_BRANCH, value: $(params.backend-hotfix-branch)}
+              - {name: FRONTEND_HOTFIX_BRANCH, value: $(params.frontend-hotfix-branch)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RESULTS_DIRECTORY, value: /tekton/results}
               - {name: RELEASE_STAGE, value: plan}

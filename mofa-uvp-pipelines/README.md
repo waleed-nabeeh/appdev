@@ -32,7 +32,7 @@ an entry below → Start, using service account **pipeline**. Use the shared
 | application-frontend-build | Manual entry: services, source-revision=preprod, selection-mode=manual; other defaults retained | [Application builds](config/application-build/README.md#deploy-and-run) |
 | application-backend-build-fanout | Worker created by backend entry; follow its scan/build/sign/GitOps tasks | [Application builds](config/application-build/README.md#deploy-and-run) |
 | application-frontend-build-fanout | Worker created by frontend entry; follow its scan/build/sign/GitOps tasks | [Application builds](config/application-build/README.md#deploy-and-run) |
-| application-release-prepare | Preprod: base-version; PROD: source-release-version of completed RC; target-environment selects the flow | [Release process](config/release/README.md) |
+| application-release-prepare | Preprod: normal base-version or hotfix branches and PROD baseline; PROD promotes a completed RC | [Release process](config/release/README.md) |
 | application-release-run | Recovery entry: exact prepared RC or dated production release-version; merged approval required | [Release recovery](config/release/README.md#release-recovery) |
 | application-release-run-workflow | Worker started by merge webhook or Run; not a separate manual release step | [Release process](config/release/README.md) |
 | application-backend-promotion | Called by approved PROD release; standalone services/target-environment/sync-argocd also supported | [Promotion](config/application-promotion/README.md) |

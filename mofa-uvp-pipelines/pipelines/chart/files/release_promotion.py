@@ -194,6 +194,8 @@ def prepare(config, version, run_id, api_factory=rp.Azure):
     settings = {**config, 'promotionSource': version}
     def planner(c, inputs, commit, input_hash, scripts):
         record = source_record(c, version, api_factory)
+        require(c.get('releaseType') != 'hotfix' or record.get('releaseType') == 'hotfix',
+                'release-type hotfix requires a completed hotfix RC')
         changes = copy.deepcopy(record['changes'])
         targets = c['promotion']['applications']
         for change in changes:
@@ -201,8 +203,9 @@ def prepare(config, version, run_id, api_factory=rp.Azure):
                 change['promotionTarget'] = copy.deepcopy(targets[change['scope']])
         date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         return {'schemaVersion': 1, 'release': {'id': version.split('-rc.')[0] + '-' + date,
-            'type': 'normal', 'initialBaseline': True, 'workflow': 'promotion', 'environment': 'prod',
-            'databaseDependency': record.get('databaseDependency', False)},
+            'type': record.get('releaseType','normal'), 'initialBaseline': True, 'workflow': 'promotion', 'environment': 'prod',
+            'databaseDependency': record.get('databaseDependency', False),
+            **({'productionBaseline':record['productionBaseline']} if record.get('releaseType') == 'hotfix' else {})},
             'inputs': {'repository': c['repository'], 'branch': c['revision'], 'commit': commit,
                        'path': c['inputsFile'], 'sha256': input_hash},
             'evidence': {'versioningRevision': c['foundationVersioning']['revision']},
@@ -396,6 +399,9 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
               'sourceRelease': manifest['promotion']['sourceRelease'], 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': changes,
               'databaseDependency': manifest['release'].get('databaseDependency', False), 'databaseExecution': 'external'}
+    if manifest['release'].get('type') == 'hotfix':
+        record['releaseType'] = 'hotfix'
+        record['productionBaseline'] = copy.deepcopy(manifest['release']['productionBaseline'])
     store.write({key: record})
     return record
 
