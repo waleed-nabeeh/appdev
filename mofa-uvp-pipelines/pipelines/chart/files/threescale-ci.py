@@ -179,6 +179,11 @@ class Flow:
                 '3scale environment mapping changed during the run; start a fresh run')
         self.state['mappingHash'] = identity
 
+    def check_source_repository(self):
+        origin = self.git('config', '--get', 'remote.origin.url', cwd=self.source)
+        require(origin.strip() == self.config['sourceRepository'],
+                '3scale source checkout repository differs from the resolved mapping')
+
     def git_command(self, *args):
         opts = ["-c", "core.hooksPath=/dev/null",
                 "-c", "safe.directory=", "-c", f"safe.directory={self.source}",
@@ -618,10 +623,9 @@ def main():
         return
     require(not os.environ.get('TARGET_MAPPING_HASH') or os.environ['TARGET_MAPPING_HASH'] == identity,
             '3scale environment mapping changed after resolution; start a fresh run')
-    if args.stage == 'prepare':
-        origin = run(['git', 'config', '--get', 'remote.origin.url'], cwd=Path(args.workspace) / 'source', capture=True)
-        require(origin.strip() == selected['sourceRepository'], '3scale source checkout repository differs from the resolved mapping')
     flow = Flow(selected, args.workspace)
+    if args.stage == 'prepare':
+        flow.check_source_repository()
     if args.stage == "prepare":
         flow.prepare(os.environ.get("RUN_MODE", "publish"), os.environ.get("FIRST_DEPLOYMENT", "false") == "true")
     elif args.stage == "sync":

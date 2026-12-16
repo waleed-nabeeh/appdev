@@ -97,6 +97,26 @@ class FlowTest(unittest.TestCase):
     def prepare(self, mode="publish", first=False):
         self.flow.prepare(mode, first)
 
+    def test_source_origin_check_trusts_only_workspace_for_different_container_owner(self):
+        url = 'https://git.example.invalid/3scale-source'
+        self.config['sourceRepository'] = url
+        self.git(self.source,'config','remote.origin.url',url)
+        with patch.dict(os.environ,{'GIT_TEST_ASSUME_DIFFERENT_OWNER':'true'}):
+            raw = subprocess.run(['git','config','--get','remote.origin.url'],cwd=self.source,
+                                 text=True,capture_output=True)
+            self.assertEqual(raw.returncode,1)
+            self.assertEqual(raw.stderr,'')
+            self.flow.check_source_repository()
+        command = next(c for c in self.calls if 'remote.origin.url' in c)
+        self.assertIn('safe.directory='+str(self.source.resolve()),command)
+        self.assertNotIn('safe.directory=*',command)
+
+    def test_source_origin_check_rejects_another_repository(self):
+        self.config['sourceRepository'] = 'https://git.example.invalid/expected-source'
+        self.git(self.source,'config','remote.origin.url','https://git.example.invalid/another-source')
+        with self.assertRaisesRegex(ValueError,'repository differs'):
+            self.flow.check_source_repository()
+
     def approved_input(self):
         import hashlib
         self.config['sourceRepository'] = 'https://git.example.invalid/3scale-source'
