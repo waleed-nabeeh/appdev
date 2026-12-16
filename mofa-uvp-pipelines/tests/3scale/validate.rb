@@ -20,7 +20,7 @@ baseline.each { |key, resource| check(index[key] == resource, "Existing resource
 check(!baseline.key?(['Pipeline', 'application-3scale-ci']), '3scale must be opt-in')
 check(!baseline.key?(['Pipeline', 'application-3scale-run']), '3scale launcher must be opt-in')
 launcher = index.fetch(['Pipeline', 'application-3scale-run'])['spec']
-check(launcher['params'].map { |p| p['name'] } == %w[environment source-revision], 'Standalone launcher must ask only for environment and source branch')
+check(launcher['params'].map { |p| p['name'] } == %w[environment source-revision source-release-version release-version execution-id], 'Unified run must retain manual inputs plus defaulted internal approval context')
 check(!launcher.key?('workspaces'), 'Launcher must not require manual workspace bindings')
 check(index.fetch(['Role', 'threescale-launcher'])['rules'] ==
       [{'apiGroups' => ['tekton.dev'], 'resources' => ['pipelineruns'], 'verbs' => ['create']}], 'Overbroad launcher role')
@@ -87,12 +87,8 @@ check(run.dig('spec', 'params').find { |p| p['name'] == 'mode' }['value'] == 'pu
 check(run.dig('spec', 'params').find { |p| p['name'] == 'source-revision' }['value'] == 'dev', 'Wrong example source branch')
 puts '3scale Helm graph, existing-resource parity, parameters, workspaces, results, RBAC and shell checks passed.'
 
-prod = index.fetch(['Pipeline','application-3scale-promotion'])['spec']
-check(prod['tasks'].map { |t| t['name'] } == ['promote-3scale'], 'Use the promotion task name in the console')
-check(prod.dig('tasks',0,'taskSpec','steps').map { |s| s['name'] } == ['promote-3scale'], 'Use the promotion step name in logs')
-check(prod.fetch('workspaces',[]).empty?, 'PROD validation must not allocate a build PVC')
-check(prod['params'].map { |p| p['name'] } == %w[source-release-version release-version execution-id], 'Unexpected PROD inputs')
-step = prod.dig('tasks',0,'taskSpec','steps',0)
-check(step['script'].include?('/configuration/release_promotion.py'), 'PROD must reuse existing promotion logic')
+check(!index.key?(['Pipeline','application-3scale-promotion']), 'Separate PROD Pipeline must be removed')
+step = launcher.dig('tasks',0,'taskSpec','steps',0)
+check(step['script'].include?('/configuration/release_promotion.py'), 'PROD must reuse existing promotion logic directly')
 check(!step['script'].include?('helm push') && !step['script'].include?('oc patch'), 'PROD must not rebuild or deploy')
-puts '3scale shared PROD worker and standalone launcher routing passed.'
+puts '3scale single launcher supports direct PROD promotion and approved release context.'

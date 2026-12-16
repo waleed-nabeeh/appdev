@@ -74,7 +74,7 @@ old = lifecycle_docs.call(false)
 current = lifecycle_docs.call(true)
 old.each { |key, value| check([['Pipeline', 'application-release-prepare'],['Pipeline','application-3scale-run']].include?(key) || current[key] == value, "Approval flow changed unrelated resource #{key}") }
 check((current.keys - old.keys).sort == [['Role','release-run'],['RoleBinding','release-run'],
-      ['Pipeline','application-release-run-workflow'],['Pipeline','application-release-run'],['Pipeline','application-3scale-promotion']].sort, 'Unexpected approval execution resources')
+      ['Pipeline','application-release-run-workflow'],['Pipeline','application-release-run']].sort, 'Unexpected approval execution resources')
 execute = current.fetch(['Pipeline','application-release-run'])['spec']
 check(execute['params'].map { |p| p['name'] } == ['release-version'] && !execute.key?('workspaces'), 'Manual recovery must ask only for release version')
 plan_step = current.fetch(['Pipeline','application-release-prepare'])['spec']['tasks'][0]['taskSpec']['steps'][0]

@@ -49,7 +49,7 @@ PROD promotion uses the same Prepare and merge-triggered worker:
    product base/date is supported; retry the same PipelineRun rather than creating duplicates.
 4. Review the artifact references and production targets, independently approve and merge.
    The existing webhook starts the same release worker. No extra Azure hook is required.
-5. The worker starts application-3scale-promotion for selected 3scale and calls the existing
+5. The worker starts application-3scale-run for selected 3scale and calls the existing
    backend/frontend promotion pipelines with pinned preprod
    GitOps commits, service tags and digests. Resolved artifacts must match before
    signature verification and GitOps writes. No image rebuild or version allocation occurs.
@@ -70,7 +70,7 @@ Argo deployment is managed outside this pipeline. With applicationFile empty, no
 Application file is required. Prepare captures the PROD configuration revision and
 values hashes; execution verifies the approved chart digest and records the exact
 selected chart reference in `prod:envs/prod/chart-reference.yaml` with status `promoted`. The coordinator waits for the shared
-application-3scale-promotion worker and binds its run identity and validation record to
+application-3scale-run worker and binds its run identity and validation record to
 the combined production execution. It preserves PROD
 values and performs no chart rebuild, Application edit or Argo API call. The external
 deployment process consumes the reference file and recorded GitOps commit. See

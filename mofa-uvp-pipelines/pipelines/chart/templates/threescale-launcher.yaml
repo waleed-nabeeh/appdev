@@ -26,25 +26,55 @@ kind: Pipeline
 metadata:
   name: application-3scale-run
 spec:
-  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD uses the shared promotion worker for the recorded preprod artifact. Argo synchronization is disabled. Follow the child PipelineRun result for completion status.
+  description: Start the complete 3scale validation, build, chart publication and GitOps update flow. Automatically binds Secrets and creates a fresh workspace. PROD promotes the recorded preprod artifact directly in this run. Argo synchronization is disabled. For dev/test/preprod follow the CI child; PROD completes in this run.
   params:
     - {name: environment, type: string, default: preprod}
     - {name: source-revision, type: string, default: "", description: Optional confirmation of the mapped source branch; leave empty for automatic selection.}
+    - {name: source-release-version, type: string, default: "", description: Internal approved release context; leave empty for manual runs.}
+    - {name: release-version, type: string, default: "", description: Internal approved release context; leave empty for manual runs.}
+    - {name: execution-id, type: string, default: "", description: Internal approved release context; leave empty for manual runs.}
   results:
-    - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
+    - {name: pipeline-run, value: $(tasks.run-3scale.results.pipeline-run)}
+    - {name: status, value: $(tasks.run-3scale.results.status)}
+    - {name: source-release-version, value: $(tasks.run-3scale.results.source-release-version)}
+    - {name: chart-version, value: $(tasks.run-3scale.results.chart-version)}
+    - {name: chart-digest, value: $(tasks.run-3scale.results.chart-digest)}
+    - {name: gitops-commit, value: $(tasks.run-3scale.results.gitops-commit)}
+    - {name: validation-record, value: $(tasks.run-3scale.results.validation-record)}
   tasks:
-    - name: launch
+    - name: run-3scale
       params:
         - {name: environment, value: $(params.environment)}
         - {name: source-revision, value: $(params.source-revision)}
+        - {name: source-release-version, value: $(params.source-release-version)}
+        - {name: release-version, value: $(params.release-version)}
+        - {name: execution-id, value: $(params.execution-id)}
       taskSpec:
         params:
           - {name: environment, type: string}
           - {name: source-revision, type: string}
+          - {name: source-release-version, type: string}
+          - {name: release-version, type: string}
+          - {name: execution-id, type: string}
         results:
           - name: pipeline-run
+          - name: status
+          - name: source-release-version
+          - name: chart-version
+          - name: chart-digest
+          - name: gitops-commit
+          - name: validation-record
+{{- if and .Values.releasePreparation.enabled .Values.releaseLifecycle.enabled }}
+        volumes:
+          - name: configuration
+            configMap: {name: release-prepare-config}
+          - name: git-credentials
+            secret: {secretName: git-credentials}
+          - name: registry-auth
+            secret: {secretName: registry-auth}
+{{- end }}
         steps:
-          - name: launch
+          - name: run-3scale
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
               - {name: TARGET_ENVIRONMENT, value: $(params.environment)}
@@ -56,6 +86,20 @@ spec:
               - {name: SOURCE_BRANCHES, value: {{ $branches := dict }}{{ range $env, $target := .Values.threeScaleCi.environments }}{{ $_ := set $branches $env (default $.Values.threeScaleCi.sourceRevision $target.sourceRevision) }}{{ end }}{{ $branches | toJson | quote }}}
               - {name: ALLOWED_ENVIRONMENTS, value: {{ keys .Values.threeScaleCi.environments | sortAlpha | toJson | quote }}}
               - {name: RUN_RESULT, value: $(results.pipeline-run.path)}
+              - {name: SOURCE_RELEASE_VERSION, value: $(params.source-release-version)}
+              - {name: RELEASE_VERSION, value: $(params.release-version)}
+              - {name: EXECUTION_ID, value: $(params.execution-id)}
+              - {name: RUN_ID, value: $(context.pipelineRun.uid)}
+              - {name: RUN_NAME, value: $(context.pipelineRun.name)}
+              - {name: HOME, value: /tmp/home}
+              - {name: GIT_TERMINAL_PROMPT, value: "0"}
+              - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+{{- if and .Values.releasePreparation.enabled .Values.releaseLifecycle.enabled }}
+            volumeMounts:
+              - {name: configuration, mountPath: /configuration, readOnly: true}
+              - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+              - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
+{{- end }}
             script: |
               #!/usr/bin/env python3
               import json
@@ -65,55 +109,73 @@ spec:
               import subprocess
               import sys
 
-              environment = os.environ['TARGET_ENVIRONMENT']
-              requested = os.environ['SOURCE_REVISION']
-              if environment == 'prod':
-                  if os.environ['PROD_ENABLED'] != 'true':
-                      sys.exit('PROD worker requires release preparation and lifecycle configuration')
-                  if requested:
-                      sys.exit('For prod, leave source-revision empty; the recorded preprod artifact is selected automatically')
-                  pipeline, prefix = 'application-3scale-promotion', 'threescale-prod-'
-                  params = {}
-              else:
-                  revision = json.loads(os.environ['SOURCE_BRANCHES']).get(environment, '')
-                  if requested and requested != revision:
-                      sys.exit('Source revision differs from the configured environment branch')
-                  if environment == 'dr' or environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
-                      sys.exit('Environment is not configured')
-                  if not revision:
-                      sys.exit('Environment source branch is not configured')
-                  print('3scale environment: ' + environment + '; source branch: ' + revision, flush=True)
-                  check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
-                  if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
-                      sys.exit('Source revision must be a valid branch')
-                  pipeline, prefix = 'application-3scale-ci', 'threescale-ci-'
-                  params = {'environment': environment, 'source-revision': revision, 'source-commit': '',
-                            'mode': 'publish', 'first-deployment': 'false', 'sync-argocd': 'false'}
-              run = {
-                  'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
-                  'metadata': {'generateName': prefix, 'namespace': os.environ['RUN_NAMESPACE']},
-                  'spec': {
-                      'pipelineRef': {'name': pipeline},
-                      'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
-                      'timeouts': {'pipeline': '1h0m0s'},
-                      'params': [{'name': name, 'value': value} for name, value in params.items()],
-                      'workspaces': [
-                          {'name': 'source', 'volumeClaimTemplate': {'spec': {
-                              'accessModes': ['ReadWriteOnce'],
-                              'resources': {'requests': {'storage': os.environ['WORKSPACE_SIZE']}}}}},
-                          {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
-                          {'name': 'registry-auth', 'secret': {'secretName': 'registry-auth'}}]}}
-              if environment == 'prod':
-                  del run['spec']['workspaces']
-              created = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-',
-                                        '-o', 'jsonpath={.metadata.name}'],
-                                       input=json.dumps(run), text=True, capture_output=True)
-              if created.returncode:
-                  sys.exit('Could not create the PipelineRun; check launcher service account permissions and admission policy')
-              name = created.stdout.strip()
-              if not re.fullmatch(re.escape(prefix) + r'[a-z0-9-]+', name):
-                  sys.exit('Unexpected PipelineRun name returned by API')
-              Path(os.environ['RUN_RESULT']).write_text(name)
-              print('Started 3scale PipelineRun: ' + name)
-              print('Follow this child run for completion status; launcher success only confirms creation.')
+              def main():
+                  environment = os.environ['TARGET_ENVIRONMENT']
+                  requested = os.environ['SOURCE_REVISION']
+                  if environment != 'prod' and any(os.environ.get(k) for k in ('SOURCE_RELEASE_VERSION','RELEASE_VERSION','EXECUTION_ID')):
+                      sys.exit('Approved production context requires environment prod')
+                  if environment == 'prod':
+                      if os.environ['PROD_ENABLED'] != 'true':
+                          sys.exit('PROD worker requires release preparation and lifecycle configuration')
+                      if requested:
+                          sys.exit('For prod, leave source-revision empty; the recorded preprod artifact is selected automatically')
+                      subprocess.run(['bash', '-c', """
+                      set -euo pipefail
+                      unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+                      mkdir -p "$HOME"
+                      cp -R /credentials/git/. "$HOME"/
+                      chmod -R go-rwx "$HOME"
+                      git config --global credential.helper store
+                      auth=/credentials/registry/config.json
+                      [ -s "$auth" ] || auth=/credentials/registry/.dockerconfigjson
+                      test -s "$auth"
+                      export HELM_REGISTRY_CONFIG="$auth"
+                      export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
+                      python3 /configuration/release_promotion.py
+                      """], check=True)
+                      Path(os.environ['RUN_RESULT']).write_text(os.environ['RUN_NAME'])
+                      return
+                  else:
+                      revision = json.loads(os.environ['SOURCE_BRANCHES']).get(environment, '')
+                      if requested and requested != revision:
+                          sys.exit('Source revision differs from the configured environment branch')
+                      if environment == 'dr' or environment not in json.loads(os.environ['ALLOWED_ENVIRONMENTS']):
+                          sys.exit('Environment is not configured')
+                      if not revision:
+                          sys.exit('Environment source branch is not configured')
+                      print('3scale environment: ' + environment + '; source branch: ' + revision, flush=True)
+                      check = subprocess.run(['git', 'check-ref-format', '--branch', revision], capture_output=True)
+                      if check.returncode or revision.startswith('-') or '@{' in revision or revision == 'HEAD':
+                          sys.exit('Source revision must be a valid branch')
+                      pipeline, prefix = 'application-3scale-ci', 'threescale-ci-'
+                      params = {'environment': environment, 'source-revision': revision, 'source-commit': '',
+                                'mode': 'publish', 'first-deployment': 'false', 'sync-argocd': 'false'}
+                  run = {
+                      'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
+                      'metadata': {'generateName': prefix, 'namespace': os.environ['RUN_NAMESPACE']},
+                      'spec': {
+                          'pipelineRef': {'name': pipeline},
+                          'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
+                          'timeouts': {'pipeline': '1h0m0s'},
+                          'params': [{'name': name, 'value': value} for name, value in params.items()],
+                          'workspaces': [
+                              {'name': 'source', 'volumeClaimTemplate': {'spec': {
+                                  'accessModes': ['ReadWriteOnce'],
+                                  'resources': {'requests': {'storage': os.environ['WORKSPACE_SIZE']}}}}},
+                              {'name': 'git-credentials', 'secret': {'secretName': 'git-credentials'}},
+                              {'name': 'registry-auth', 'secret': {'secretName': 'registry-auth'}}]}}
+                  created = subprocess.run(['oc', '-n', os.environ['RUN_NAMESPACE'], 'create', '-f', '-',
+                                            '-o', 'jsonpath={.metadata.name}'],
+                                           input=json.dumps(run), text=True, capture_output=True)
+                  if created.returncode:
+                      sys.exit('Could not create the PipelineRun; check launcher service account permissions and admission policy')
+                  name = created.stdout.strip()
+                  if not re.fullmatch(re.escape(prefix) + r'[a-z0-9-]+', name):
+                      sys.exit('Unexpected PipelineRun name returned by API')
+                  Path(os.environ['RUN_RESULT']).write_text(name)
+                  print('Started 3scale PipelineRun: ' + name)
+                  print('Follow this child run for completion status; launcher success only confirms creation.')
+                  for result in ['status', 'source-release-version', 'chart-version', 'chart-digest', 'gitops-commit', 'validation-record']:
+                      Path(os.environ['RUN_RESULT']).with_name(result).write_text('')
+              main()
 {{- end }}

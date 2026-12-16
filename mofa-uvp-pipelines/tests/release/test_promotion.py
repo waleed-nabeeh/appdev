@@ -25,7 +25,7 @@ class Cluster:
         if name not in self.objects:
             run = copy.deepcopy(resource)
             params = {p['name']: p['value'] for p in resource['spec']['params']}
-            is_foundation = run['spec']['pipelineRef']['name'] == 'application-3scale-promotion'
+            is_foundation = run['spec']['pipelineRef']['name'] == 'application-3scale-run'
             run['metadata']['uid'] = '33333333-3333-3333-3333-333333333333' if is_foundation else EXEC
             if is_foundation:
                 values = self.foundation(run) if self.foundation and not self.failed else {}
@@ -84,6 +84,7 @@ class PromotionTest(unittest.TestCase):
     def cluster(self, **kwargs):
         def component(run):
             params = {p['name']:p['value'] for p in run['spec']['params']}
+            self.assertEqual(params['environment'],'prod')
             return promotion.run_foundation(self.config,params['source-release-version'],run['metadata']['uid'],
                 run['metadata']['name'],params['release-version'],params['execution-id'],self.API)
         return Cluster(foundation=component, **kwargs)
@@ -109,7 +110,7 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(record['deploymentHealth'], 'not-checked-argo-disabled')
         self.assertEqual(len(cluster.objects), 3)
         for child in cluster.objects.values():
-            if child['spec']['pipelineRef']['name'] == 'application-3scale-promotion':
+            if child['spec']['pipelineRef']['name'] == 'application-3scale-run':
                 continue
             self.assertTrue(child['spec']['pipelineRef']['name'].endswith('-promotion'))
             params = {p['name']:p['value'] for p in child['spec']['params']}

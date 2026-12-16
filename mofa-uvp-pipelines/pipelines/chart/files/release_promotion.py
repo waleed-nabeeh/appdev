@@ -297,8 +297,8 @@ def run_foundation(config, source_version, run_id, run_name, release_version='',
 
 def child_spec(config, manifest, scope, run_id, namespace):
     if scope == 'foundation':
-        pipeline = 'application-3scale-promotion'
-        params = {'source-release-version':manifest['promotion']['sourceRelease'],
+        pipeline = 'application-3scale-run'
+        params = {'environment':'prod','source-release-version':manifest['promotion']['sourceRelease'],
                   'release-version':manifest['release']['id'],'execution-id':run_id}
     else:
         pipeline = 'application-' + scope + '-promotion'

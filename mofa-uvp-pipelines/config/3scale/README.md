@@ -46,7 +46,7 @@ fails. The selected environment also determines the source-owned build.py enviro
 The source checkout URL is checked against the resolved repository before validation.
 
 The direct CI worker application-3scale-ci rejects prod/dr. PROD uses the shared
-application-3scale-promotion worker, reached through the standalone launcher or the approved
+application-3scale-run pipeline, started manually or by the approved
 production release. It does not rebuild or publish a chart. DR is not enabled.
 
 ## Standalone PROD promotion
@@ -58,8 +58,8 @@ environment: prod
 source-revision: empty
 ```
 
-The launcher starts **application-3scale-promotion** and returns its name in pipeline-run.
-Follow that child through promote-3scale to completion. No build PVC, backend or frontend
+PROD promotion executes directly in **application-3scale-run**. Its pipeline-run result is the current run name.
+Follow the run-3scale task to completion. No build PVC, backend or frontend
 run is started. The worker independently resolves the chart from the current preprod GitOps commit
 and its completed Foundation publication/configuration records. It verifies the exact
 published chart digest and the configured PROD values. A product release manifest, RC
@@ -67,15 +67,15 @@ or Release repository API call is not required for this standalone path. New sou
 commits do not force a rebuild of the existing published artifact.
 It commits the selected chart reference to `prod:envs/prod/chart-reference.yaml`,
 then records a promoted result in versioning under
-`releases/component-runs/3scale/prod/<worker-UID>.yaml`.
+`releases/component-runs/3scale/prod/<run-UID>.yaml`.
 
 Its results are status, source-release-version, chart-version, chart-digest,
 gitops-commit and validation-record. A successful result confirms the PROD chart reference was written or already matches.
-Argo deployment remains outside the pipeline. The manual launcher asks only for environment and source-revision. Leave the source
+Argo deployment remains outside the pipeline. For manual runs, set environment and optionally source-revision. Leave the source
 revision empty for PROD. Product release references are passed internally by the release
-coordinator; they are not manual launcher inputs.
+coordinator. Leave source-release-version, release-version and execution-id empty for manual runs.
 
-The production release workflow starts **the same application-3scale-promotion worker**
+The production release workflow starts **the same application-3scale-run pipeline**
 alongside its selected backend/frontend promotion children. It supplies source RC,
 approved production release version and owning execution UID automatically. The worker
 revalidates the production approval and execution claim; the coordinator waits for
@@ -267,7 +267,7 @@ the same run. The optional source-revision must match its environment mapping. T
 selected branch, records its SHA automatically, and uses that checkout throughout.
 A separate validation run and manual SHA copying are not required. The launcher always sets
 `first-deployment=false` and `sync-argocd=false`.
-Follow the child name in the launcher's `pipeline-run` result/logs; launcher success
+For dev/test/preprod, follow the child name in the launcher's `pipeline-run` result/logs; launcher success
 only confirms creation, not successful validation/publication. The child runs independently
 and is not cancelled by stopping the completed launcher. Existing PVC retention
 behavior is unchanged. For a YAML-based standalone run, use `oc -n devops create -f config/3scale/pipelinerun.yaml`

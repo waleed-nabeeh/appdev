@@ -672,20 +672,26 @@ class LauncherTest(unittest.TestCase):
             result_path = Path(directory) / 'result'
             env = {e['name']: e['value'] for e in self.step['env']}
             env.update(TARGET_ENVIRONMENT='preprod', SOURCE_REVISION='dev', SOURCE_COMMIT='',
-                       RUN_RESULT=str(result_path), SOURCE_RELEASE_VERSION='')
+                       RUN_RESULT=str(result_path), SOURCE_RELEASE_VERSION='', RELEASE_VERSION='', EXECUTION_ID='', RUN_NAME='manual-prod-abc12')
             env.update(overrides or {})
             real_run = subprocess.run
             def command(args, **kwargs):
                 if args[0] == 'git':
                     return real_run(args, **kwargs)
+                if args[0] == 'bash':
+                    self.promotion_command = args[2]
+                    if fail:
+                        raise subprocess.CalledProcessError(1,args)
+                    return subprocess.CompletedProcess(args, 0, '', '')
                 self.assertEqual(args, ['oc', '-n', 'devops', 'create', '-f', '-',
                                         '-o', 'jsonpath={.metadata.name}'])
                 self.requests.append(json.loads(kwargs['input']))
-                prefix = 'threescale-prod-' if self.requests[-1]['spec']['pipelineRef']['name'] == 'application-3scale-promotion' else 'threescale-ci-'
+                self.assertEqual(self.requests[-1]['spec']['pipelineRef']['name'],'application-3scale-ci')
+                prefix = 'threescale-ci-'
                 return subprocess.CompletedProcess(args, 1 if fail else 0, prefix + 'abc12', '')
             with patch.dict(os.environ, env), patch.object(subprocess, 'run', side_effect=command):
                 exec(compile(self.step['script'], '<rendered-launcher>', 'exec'), {})
-            self.assertIn(result_path.read_text(), ('threescale-ci-abc12','threescale-prod-abc12'))
+            self.assertIn(result_path.read_text(), ('threescale-ci-abc12','manual-prod-abc12'))
 
     def test_launcher_runs_full_flow_without_manual_commit(self):
         self.launch()
@@ -706,30 +712,28 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(workspaces[name]['secret']['secretName'], name)
 
     def test_launcher_rejects_bad_inputs_before_creating_runs(self):
-        for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'SOURCE_REVISION': 'other-valid-branch'}, {'SOURCE_REVISION': '--help'},
+        for invalid in ({'TARGET_ENVIRONMENT': 'prod'}, {'RELEASE_VERSION':'1.0.0-2026-12-16'}, {'SOURCE_REVISION': 'other-valid-branch'}, {'SOURCE_REVISION': '--help'},
                         {'SOURCE_REVISION': 'dev; echo injected'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 self.launch(invalid)
             self.assertEqual(self.requests, [])
 
-    def test_launcher_prod_starts_shared_worker_without_build_pvc(self):
-        self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':'1.0.0-rc.7'})
-        child = self.requests[0]
-        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-promotion')
-        self.assertNotIn('workspaces',child['spec'])
-        self.assertEqual(child['spec']['params'],[])
+    def test_launcher_prod_promotes_directly_without_child_or_build_pvc(self):
+        self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':''})
+        self.assertEqual(self.requests,[])
+        self.assertIn('python3 /configuration/release_promotion.py',self.promotion_command)
+        self.assertNotIn('workspaces',self.pipeline['spec'])
         for invalid in ({'SOURCE_REVISION':'dev'},{'PROD_ENABLED':'false'}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
-                self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':'1.0.0-rc.7',**invalid})
+                self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'',**invalid})
             self.assertEqual(self.requests,[])
 
-    def test_launcher_prod_needs_no_product_release(self):
-        self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'','SOURCE_RELEASE_VERSION':''})
-        child = self.requests[0]
-        self.assertEqual(child['spec']['pipelineRef']['name'],'application-3scale-promotion')
-        self.assertEqual(child['spec']['params'],[])
-        self.assertNotIn('source-release-version',[p['name'] for p in self.pipeline['spec']['params']])
-        self.assertNotIn('workspaces',child['spec'])
+    def test_launcher_passes_approved_prod_context_and_propagates_failure(self):
+        self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':'',
+                     'SOURCE_RELEASE_VERSION':'1.0.0-rc.7','RELEASE_VERSION':'1.0.0-2026-12-16','EXECUTION_ID':'owner'})
+        self.assertEqual(self.requests,[])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.launch({'TARGET_ENVIRONMENT':'prod','SOURCE_REVISION':''},fail=True)
 
     def test_launcher_source_branch_can_be_left_empty(self):
         self.launch({'SOURCE_REVISION':''})
