@@ -4,7 +4,7 @@ kind: Pipeline
 metadata:
   name: application-3scale-promotion
 spec:
-  description: 3scale PROD promotion entry; checks recorded chart references and PROD configuration. Shared by standalone and approved release runs. Argo synchronization is disabled.
+  description: Promote the recorded preprod chart reference into PROD GitOps while preserving PROD configuration. Shared by standalone and approved release runs. Argo synchronization is disabled.
   params:
     - {name: source-release-version, type: string, default: "", description: Optional product RC; empty uses the recorded preprod chart.}
     - {name: release-version, type: string, default: "", description: Set by the production release coordinator.}

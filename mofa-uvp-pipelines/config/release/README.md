@@ -69,10 +69,11 @@ file which moved after its approved revision. Inspect that failure rather than r
 Argo deployment is managed outside this pipeline. With applicationFile empty, no Argo
 Application file is required. Prepare captures the PROD configuration revision and
 values hashes; execution verifies the approved chart digest and records the exact
-artifact/configuration result as `validated`. The coordinator waits for the shared
+selected chart reference in `prod:envs/prod/chart-reference.yaml` with status `promoted`. The coordinator waits for the shared
 application-3scale-promotion worker and binds its run identity and validation record to
 the combined production execution. It preserves PROD
-values and performs no chart rebuild, Application edit or Argo API call. See
+values and performs no chart rebuild, Application edit or Argo API call. The external
+deployment process consumes the reference file and recorded GitOps commit. See
 [PROD prerequisites](../3scale/README.md#prod-branch-prerequisites).
 
 Argo sync stays disabled. Completion means GitOps updated, not deployed/healthy.

@@ -223,6 +223,7 @@ class PromotionTest(unittest.TestCase):
 
     def test_prod_push_receipt_interruption_recovers_without_second_commit(self):
         self.separate_prod_target()
+        self.config['promotion']['foundation']['applicationFile'] = ''
         self.propose()
         manifest, _, _, store = life.approved(self.config,43,self.API)
         original = store.write
@@ -274,20 +275,30 @@ class PromotionTest(unittest.TestCase):
         self.propose()
         record = life.execute(self.config,43,EXEC,'prod-executor',self.cluster(),self.API)
         foundation = next(c for c in record['changes'] if c['type']=='application-foundation')
-        self.assertEqual(foundation['promotionStatus'],'validated')
+        self.assertEqual(foundation['promotionStatus'],'promoted')
         self.assertEqual(foundation['promotion']['chartDigest'],foundation['chartDigest'])
-        self.assertEqual(foundation['promotion']['gitopsCommit'],before)
-        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        after = self.f.git(self.f.gitops,'rev-parse','prod')
+        self.assertNotEqual(after,before)
+        self.assertEqual(foundation['promotion']['gitopsCommit'],after)
+        self.assertEqual(self.f.git(self.f.gitops,'diff','--name-only',before,after),'envs/prod/chart-reference.yaml')
+        reference = yaml.safe_load((directory/'chart-reference.yaml').read_text())
+        self.assertEqual(reference['version'],foundation['chartVersion'])
+        self.assertEqual(reference['digest'],foundation['chartDigest'])
+        self.assertEqual(reference['valuesFiles'],['envs/prod/values.yaml','envs/prod/openapi.yaml'])
         self.assertFalse(path.exists())
         self.assertNotIn('applicationHash',foundation['promotion']['target'])
         self.assertNotIn('externalDeployments',record)
 
-    def test_standalone_prod_uses_same_validation_without_running_applications(self):
-        _, path, _ = self.separate_prod_target()
+    def test_standalone_prod_uses_same_promotion_without_running_applications(self):
+        directory, path, _ = self.separate_prod_target()
+        self.config['promotion']['foundation']['applicationFile'] = ''
         before = self.f.git(self.f.gitops,'rev-parse','prod')
         result = promotion.run_foundation(self.config,'2.0.0-rc.1',EXEC,'standalone-prod',api_factory=self.API)
-        self.assertEqual(result['status'],'validated')
-        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertEqual(result['status'],'promoted')
+        after = self.f.git(self.f.gitops,'rev-parse','prod')
+        self.assertNotEqual(after,before)
+        self.assertEqual(promotion.run_foundation(self.config,'2.0.0-rc.1',EXEC,'standalone-prod',api_factory=self.API),result)
+        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),after)
         self.assertIn('source',yaml.safe_load(path.read_text())['spec'])
         proof = self.store().read(result['validation-record'].removeprefix('releases/'))
         self.assertEqual(proof['sourceRelease'],'2.0.0-rc.1')
@@ -313,8 +324,9 @@ class PromotionTest(unittest.TestCase):
                 life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
             self.assertIsNone(self.store().read('executions/'+proposed['release-version']+'/prod.yaml'))
 
-    def test_standalone_prod_without_release_reads_only_recorded_preprod_artifact(self):
-        _, path, _ = self.separate_prod_target()
+    def test_standalone_prod_without_release_promotes_recorded_preprod_artifact(self):
+        directory, path, _ = self.separate_prod_target()
+        self.config['promotion']['foundation']['applicationFile'] = ''
         before = self.f.git(self.f.gitops,'rev-parse','prod')
         (self.f.source/'new-code.txt').write_text('unpublished source changes')
         self.f.git(self.f.source,'add','.')
@@ -322,13 +334,44 @@ class PromotionTest(unittest.TestCase):
         def no_release_api(*args, **kwargs):
             raise AssertionError('Independent promotion must not query the Release repository API')
         result = promotion.run_foundation(self.config,'',EXEC,'standalone-current',api_factory=no_release_api)
-        self.assertEqual(result['status'],'validated')
+        self.assertEqual(result['status'],'promoted')
         self.assertEqual(result['source-release-version'],'')
-        self.assertEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertNotEqual(self.f.git(self.f.gitops,'rev-parse','prod'),before)
+        self.assertEqual(yaml.safe_load((directory/'chart-reference.yaml').read_text())['digest'],result['chart-digest'])
         self.assertIn('source',yaml.safe_load(path.read_text())['spec'])
         record = self.store().read(result['validation-record'].removeprefix('releases/'))
         self.assertEqual(record['sourceConfiguration']['branch'],'ocp-preprod')
         self.assertEqual(record['receipt']['chartDigest'],self.preprod['changes'][0]['chartDigest'])
+
+    def test_concurrent_chart_reference_edit_blocks_children_and_is_preserved(self):
+        directory, _, _ = self.separate_prod_target()
+        self.config['promotion']['foundation']['applicationFile'] = ''
+        self.propose()
+        reference = directory/'chart-reference.yaml'
+        reference.write_text('operator-change: true\n')
+        self.f.git(self.f.gitops,'add','.')
+        self.f.git(self.f.gitops,'commit','-qm','concurrent chart reference')
+        cluster = self.cluster()
+        with self.assertRaisesRegex(ValueError,'PROD GitOps moved'):
+            life.execute(self.config,43,EXEC,'prod-executor',cluster,self.API)
+        self.assertEqual(cluster.objects,{})
+        self.assertEqual(reference.read_text(),'operator-change: true\n')
+
+    def test_older_pending_approval_promotes_reference_with_pinned_base_commit(self):
+        directory, _, _ = self.separate_prod_target()
+        self.config['promotion']['foundation']['applicationFile'] = ''
+        original = promotion.foundation_target
+        def older_snapshot(config, changes):
+            target = original(config,changes)
+            target.pop('chartReferenceFile',None)
+            target.pop('chartReferenceHash',None)
+            return target
+        with patch.object(promotion,'foundation_target',side_effect=older_snapshot):
+            self.propose()
+        record = life.execute(self.config,43,EXEC,'prod-executor',self.cluster(),self.API)
+        change = next(c for c in record['changes'] if c['type']=='application-foundation')
+        self.assertEqual(change['promotionStatus'],'promoted')
+        self.assertEqual(yaml.safe_load((directory/'chart-reference.yaml').read_text())['digest'],change['chartDigest'])
 
     def test_missing_prod_mapping_does_not_fall_back_to_preprod(self):
         del self.config['promotion']['foundation']

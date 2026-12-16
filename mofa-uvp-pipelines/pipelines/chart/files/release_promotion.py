@@ -60,6 +60,12 @@ def chart_application(app, target, change):
     return module.application_for_chart(app, settings, change['chartVersion'])
 
 
+def chart_reference(target, change):
+    return {'schemaVersion':1, 'chart':change['chart'], 'registry':change['registry'],
+            'version':change['chartVersion'], 'digest':change['chartDigest'],
+            'valuesFiles':[target['directory'] + '/values.yaml',target['directory'] + '/openapi.yaml']}
+
+
 def foundation_target(config, changes):
     rows = [c for c in changes if c['type'] == 'application-foundation']
     if not rows:
@@ -82,8 +88,17 @@ def foundation_target(config, changes):
         for name in ('values.yaml','openapi.yaml'):
             rp.read_yaml(rp.safe_path(repo, target['directory'] + '/' + name), label='Existing PROD ' + name, max_bytes=16 * 1024 * 1024)
         if not target.get('applicationFile'):
+            reference_file = target['directory'] + '/chart-reference.yaml'
+            reference_path = rp.safe_path(repo,reference_file)
+            if reference_path.exists():
+                current = rp.read_yaml(reference_path,label='PROD chart reference')
+                desired = chart_reference(target,rows[0])
+                require(all(current.get(k) == desired[k] for k in ('schemaVersion','chart','registry','valuesFiles')),
+                        'Existing PROD chart reference has another chart identity or values mapping')
             return {**target, 'commit': git.git(repo,'rev-parse','HEAD').stdout.strip(),
-                    'files': files(rp.safe_path(repo,target['directory']))}
+                    'files': files(rp.safe_path(repo,target['directory'])),
+                    'chartReferenceFile':reference_file,
+                    'chartReferenceHash':hashlib.sha256(reference_path.read_text().encode()).hexdigest() if reference_path.exists() else None}
         app_path = rp.safe_path(repo, target['applicationFile'])
         app = rp.read_yaml(app_path, label='Existing PROD Argo Application')
         chart_application(app, target, rows[0])
@@ -117,7 +132,8 @@ def promote_foundation(config, manifest, store, run_id, write=True):
     if target.get('reuseEnvironment'):
         return {'status':'approved-baseline-reused', 'target':target}
     change = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
-    key = 'foundation-promotions/' + manifest['release']['id'] + '.yaml'
+    prefix = 'foundation-promotions/' if target.get('applicationFile') else 'foundation-promotions/chart-references/'
+    key = prefix + manifest['release']['id'] + '.yaml'
     old = store.read(key)
     identity = fingerprint({'target':target, 'chart':{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}})
     if old:
@@ -126,23 +142,19 @@ def promote_foundation(config, manifest, store, run_id, write=True):
     git = rp.transport(target['repository'],target['branch'])
     with tempfile.TemporaryDirectory(prefix='release-prod-foundation-') as directory:
         repo = git.checkout(Path(directory))
-        if not target.get('applicationFile'):
-            require(git.git(repo,'rev-parse','HEAD').stdout.strip() == target['commit'] and
-                    files(rp.safe_path(repo,target['directory'])) == target['files'],
-                    'PROD configuration changed after approval; prepare a new promotion')
-            receipt = {'identity':identity,'runId':run_id,'status':'validated',
-                       'gitopsCommit':target['commit'],'target':target,
-                       **{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}}
-            if write:
-                store.write({key:receipt})
-                print('3scale PROD chart and configuration validated', flush=True)
-            return receipt
-        git.git(repo,'fetch','--depth','1','origin',target['commit'])
-        original = git.git(repo,'show',target['commit'] + ':' + target['applicationFile']).stdout
-        require(hashlib.sha256(original.encode()).hexdigest() == target['applicationHash'], 'Approved PROD Application baseline differs')
-        desired = chart_application(rp.yaml.safe_load(original),target,change)
-        app_path = rp.safe_path(repo,target['applicationFile'])
-        actual = rp.read_yaml(app_path,label='PROD Argo Application')
+        application = bool(target.get('applicationFile'))
+        managed_file = target['applicationFile'] if application else target['directory'] + '/chart-reference.yaml'
+        if not application:
+            require(target.get('chartReferenceFile',managed_file) == managed_file, 'Unexpected PROD chart-reference path')
+        path = rp.safe_path(repo,managed_file)
+        actual = rp.read_yaml(path,label='PROD chart reference/Application') if path.exists() else None
+        if application:
+            git.git(repo,'fetch','--depth','1','origin',target['commit'])
+            original = git.git(repo,'show',target['commit'] + ':' + managed_file).stdout
+            require(hashlib.sha256(original.encode()).hexdigest() == target['applicationHash'], 'Approved PROD Application baseline differs')
+            desired = chart_application(rp.yaml.safe_load(original),target,change)
+        else:
+            desired = chart_reference(target,change)
         require(files(rp.safe_path(repo,target['directory'])) == target['files'], 'PROD environment values changed after approval')
         head = git.git(repo,'rev-parse','HEAD').stdout.strip()
         marker = 'MOFA-Release-Execution: ' + run_id
@@ -150,22 +162,28 @@ def promote_foundation(config, manifest, store, run_id, write=True):
             # Recover a push interrupted before its immutable receipt was recorded.
             require(git.git(repo,'log','-1','--format=%P').stdout.strip() == target['commit'] and
                     marker in git.git(repo,'log','-1','--format=%B').stdout.splitlines() and actual == desired and
-                    git.git(repo,'diff','--name-only',target['commit'],'HEAD').stdout.splitlines() == [target['applicationFile']],
+                    git.git(repo,'diff','--name-only',target['commit'],'HEAD').stdout.splitlines() == [managed_file],
                     'PROD GitOps moved after approval; refusing to overwrite another change')
         else:
-            require(hashlib.sha256(app_path.read_text().encode()).hexdigest() == target['applicationHash'], 'PROD Application changed after approval')
+            current_hash = hashlib.sha256(path.read_text().encode()).hexdigest() if path.exists() else None
+            if application:
+                require(current_hash == target['applicationHash'], 'PROD Application changed after approval')
+            elif 'chartReferenceHash' in target:
+                require(current_hash == target['chartReferenceHash'], 'PROD chart reference changed after approval')
             if actual != desired and write:
-                app_path.write_text(rp.yaml.safe_dump(desired,sort_keys=False))
-                git.git(repo,'add','--',target['applicationFile'])
+                path.write_text(rp.yaml.safe_dump(desired,sort_keys=False))
+                git.git(repo,'add','--',managed_file)
                 git.git(repo,'-c','user.name=MOFA Pipeline','-c','user.email=pipelines@mofa.gov.sa','commit',
                         '-m','Promote 3scale ' + manifest['release']['id'],'-m',marker)
                 git.git(repo,'push','origin','HEAD:refs/heads/' + target['branch'])
         if not write:
             return {'status':'validated', 'target':target}
-        receipt = {'identity':identity,'runId':run_id,'status':'gitops-updated',
+        receipt = {'identity':identity,'runId':run_id,'status':'gitops-updated' if application else 'promoted',
                    'gitopsCommit':git.git(repo,'rev-parse','HEAD').stdout.strip(), 'target':target,
-                   'chartVersion':change['chartVersion'],'chartDigest':change['chartDigest']}
+                   'chartReferenceFile':managed_file,
+                   **{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}}
         store.write({key:receipt})
+        print('3scale PROD reference: ' + target['branch'] + ' / ' + managed_file + ' @ ' + receipt['gitopsCommit'],flush=True)
         return receipt
 
 
@@ -222,6 +240,9 @@ def validate(config, manifest, store):
 def run_foundation(config, source_version, run_id, run_name, release_version='', execution_id='', api_factory=rp.Azure):
     require(re.fullmatch(r'[0-9a-f-]{36}',run_id), 'Invalid 3scale PROD run UID')
     store = rp.ReleaseCatalog({**config['foundationVersioning'], 'directory':'releases'})
+    prior = store.read('component-runs/3scale/prod/' + run_id + '.yaml')
+    require(not prior or prior.get('status') != 'validated',
+            'This run already completed validation only; start a new promotion run to write the PROD chart reference')
     print('Validating 3scale PROD from ' + ('preprod release: ' + source_version if source_version else 'recorded preprod configuration'),flush=True)
     if release_version:
         print('Verifying production release approval and execution ownership',flush=True)
@@ -238,23 +259,28 @@ def run_foundation(config, source_version, run_id, run_name, release_version='',
         receipt = promote_foundation(config,manifest,store,execution_id)
     else:
         require(not execution_id, 'execution-id requires an approved production release')
-        if source_version:
-            completed = source_record(config,source_version,api_factory)
+        plan_key = 'component-plans/3scale/prod/' + run_id + '.yaml'
+        plan_identity = fingerprint({'sourceRelease':source_version,'source':config['threeScale'],
+                                     'target':foundation_mapping(config)})
+        saved = store.read(plan_key)
+        if saved:
+            require(saved.get('identity') == plan_identity, 'Standalone promotion settings changed; start a new run')
+            manifest = saved['manifest']
         else:
-            inputs = {'release':{'type':'normal','initialBaseline':True},
-                      'changes':[{'type':'application-foundation','component':'3scale'}]}
-            completed = rp.collect(config,inputs,'','',require_source_head=False)
-        rows = [c for c in completed['changes'] if c['type'] == 'application-foundation']
-        require(len(rows) == 1 and rows[0]['component'] == '3scale', 'Source release does not include 3scale')
-        target = foundation_target(config,rows)
-        manifest = {'release':{'id':source_version or 'standalone-' + run_id}, 'changes':rows,
-                    'promotion':{'foundationTarget':target}}
+            if source_version:
+                completed = source_record(config,source_version,api_factory)
+            else:
+                inputs = {'release':{'type':'normal','initialBaseline':True},
+                          'changes':[{'type':'application-foundation','component':'3scale'}]}
+                completed = rp.collect(config,inputs,'','',require_source_head=False)
+            rows = [c for c in completed['changes'] if c['type'] == 'application-foundation']
+            require(len(rows) == 1 and rows[0]['component'] == '3scale', 'Source selection does not include 3scale')
+            target = foundation_target(config,rows)
+            manifest = {'release':{'id':'standalone-' + run_id}, 'changes':rows,
+                        'promotion':{'foundationTarget':target}}
+            store.write({plan_key:{'identity':plan_identity,'manifest':manifest}})
         life.foundation_preflight(config,manifest)
-        # Standalone validates only, even if optional Git-managed Application updates are configured.
-        promote_foundation(config,manifest,store,run_id,write=False)
-        change = rows[0]
-        receipt = {'status':'validated','target':target,'gitopsCommit':target.get('commit',change['configuration']['commit']),
-                   **{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')}}
+        receipt = promote_foundation(config,manifest,store,run_id)
     change = next(c for c in manifest['changes'] if c['type'] == 'application-foundation')
     receipt = {**{k:change[k] for k in ('chart','registry','chartVersion','chartDigest')},
                'gitopsCommit':receipt['target'].get('commit',change['configuration']['commit']), **receipt}
@@ -343,7 +369,7 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
                             result.get('chart-version') == approved['chartVersion'] and result.get('chart-digest') == approved['chartDigest'] and
                             result.get('status') == receipt.get('status') and result.get('gitops-commit') == receipt.get('gitopsCommit') and
                             result.get('source-release-version') == params['source-release-version'] and
-                            receipt.get('status') in ('validated','gitops-updated','approved-baseline-reused'),
+                            receipt.get('status') in ('promoted','gitops-updated','approved-baseline-reused'),
                             '3scale PROD worker result differs from its approved release')
                     completed[scope] = {'runName':run['metadata']['name'],'runId':run['metadata']['uid'],'receipt':receipt}
                     continue
@@ -364,9 +390,8 @@ def execute(config, manifest, selected, evidence, store, run_id, run_name, clust
             change['promotionStatus'] = foundation_receipt['status']
             change['promotion'] = foundation_receipt
             change['promotionRun'] = {k:foundation_run[k] for k in ('runName','runId')}
-    configuration_only = bool(foundation_receipt and foundation_receipt['status'] == 'validated')
     record = {'schemaVersion': 1, 'environment': 'prod',
-              'status': 'validated' if configuration_only and not any(s in completed for s in ('backend','frontend')) else 'gitops-updated',
+              'status': 'gitops-updated',
               'deploymentHealth': 'not-checked-argo-disabled', 'approval': evidence,
               'sourceRelease': manifest['promotion']['sourceRelease'], 'runId': run_id, 'runName': run_name,
               'completedAt': datetime.now(timezone.utc).isoformat(), 'changes': changes,

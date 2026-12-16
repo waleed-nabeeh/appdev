@@ -49,7 +49,7 @@ The direct CI worker application-3scale-ci rejects prod/dr. PROD uses the shared
 application-3scale-promotion worker, reached through the standalone launcher or the approved
 production release. It does not rebuild or publish a chart. DR is not enabled.
 
-## Standalone PROD validation
+## Standalone PROD promotion
 
 In devops, start **application-3scale-run** with service account pipeline:
 
@@ -65,11 +65,12 @@ and its completed Foundation publication/configuration records. It verifies the 
 published chart digest and the configured PROD values. A product release manifest, RC
 or Release repository API call is not required for this standalone path. New source
 commits do not force a rebuild of the existing published artifact.
-It leaves PROD GitOps unchanged and records a validated result in versioning under
+It commits the selected chart reference to `prod:envs/prod/chart-reference.yaml`,
+then records a promoted result in versioning under
 `releases/component-runs/3scale/prod/<worker-UID>.yaml`.
 
 Its results are status, source-release-version, chart-version, chart-digest,
-gitops-commit and validation-record. A successful result confirms validation only;
+gitops-commit and validation-record. A successful result confirms the PROD chart reference was written or already matches.
 Argo deployment remains outside the pipeline. The manual launcher asks only for environment and source-revision. Leave the source
 revision empty for PROD. Product release references are passed internally by the release
 coordinator; they are not manual launcher inputs.
@@ -80,8 +81,9 @@ approved production release version and owning execution UID automatically. The 
 revalidates the production approval and execution claim; the coordinator waits for
 its success, verifies its exact component-run evidence and records promotionRun in
 the combined execution. No additional manual 3scale run is needed for that flow.
-With an optional Git-managed Application path configured, only the approved release
-path can update its chart reference; standalone validation leaves the PROD branch unchanged.
+The default path updates the chart-reference file without requiring an Argo Application.
+An explicitly configured existing Application path instead receives the chart reference
+update. Neither mode performs live Argo synchronization.
 
 ## PROD branch prerequisites
 
@@ -112,20 +114,44 @@ in the PROD GitOps branch through the normal review process. Do not copy preprod
 values as production configuration. Later values changes use the existing production
 baseline and the source-owned baseline/deletion gates.
 
-PROD Prepare captures the configuration branch commit and production values hashes.
-After approval, execution verifies the exact chart digest and checks that the approved
-production configuration has not changed. It records the chart registry/name/version/
-digest, PROD configuration revision and values hashes in the production execution
-record and Foundation handoff receipt. The 3scale status is
-`validated`; it does not imply a live deployment. Production
-values are preserved, no chart is rebuilt and no Argo file/API is read or changed.
-The external deployment team consumes these exact approved references.
+PROD Prepare captures the configuration branch commit, production values hashes and
+existing chart-reference hash when present. The shared promotion worker verifies the
+exact chart digest and refuses concurrent PROD edits. It creates or updates only
+`envs/prod/chart-reference.yaml` on branch prod, commits and pushes that change,
+and records its resulting GitOps SHA and artifact identity in versioning. Values,
+OpenAPI and Vault inventory files are preserved. No chart is rebuilt or republished.
+
+The generated deployment reference has this schema:
+
+```yaml
+schemaVersion: 1
+chart: threescale-crs
+registry: oci://quay-registry-prod.apps.hub-visa-ocp.mofa.gov.sa/devops
+version: <selected preprod chart version>
+digest: sha256:<verified chart digest>
+valuesFiles:
+  - envs/prod/values.yaml
+  - envs/prod/openapi.yaml
+```
+
+This is the PROD chart-selection file for the external deployment process. That
+process must consume its chart/version/digest and the PROD values from the recorded
+GitOps commit. Argo CD does not automatically consume this data file or synchronize
+as a result of this pipeline. The worker reports `promoted`; deployment health is
+not asserted. The immutable audit record remains in versioning, separate from this
+GitOps desired-state reference.
+
+The first promotion creates the reference file; it does not require a pre-existing
+Argo Application definition. An identical reference is reused without a duplicate
+Git commit. Standalone retries keep their original source/target selection in an
+immutable component plan; an interrupted push can be recovered by the same run.
+Concurrent target edits and push races are rejected without force-push or overwrite.
 
 If Git-managed chart Application updates are required later, explicitly configure
 applicationFile to an existing reviewed PROD Application YAML path. That mode captures
-the Application hash, validates its expected chart/values sources and disabled automatic
-sync, and updates only its chart reference after approval. It preserves project,
-destination and values. This optional mode does not enable live Argo synchronization.
+the Application hash, validates chart/values sources and disabled automatic sync,
+and updates only its chart reference. It preserves project, destination and values;
+live Argo synchronization remains outside the pipeline.
 
 ## Flow
 
