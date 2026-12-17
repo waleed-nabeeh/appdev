@@ -148,27 +148,6 @@ class CandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'will not start a replacement'):
             rc.build_all(self.config,self.saved,UID,empty,reuse_only=True)
 
-    def test_resume_main_keeps_original_identity_without_recreating_component_runs(self):
-        import os
-        original_name = 'release-candidate-' + BACK
-        cluster = Cluster(self.saved, self.foundation)
-        rc.checkpoint(self.config, '2.0.0', UID, original_name, cluster)
-        self.proof(cluster)
-        cluster.objects[original_name] = {'metadata': {'name': original_name,'uid':UID},
-            'spec': {'pipelineRef':{'name':'application-release-candidate-workflow'},
-                     'taskRunTemplate':{'serviceAccountName':'pipeline'},
-                     'params':[{'name':'base-version','value':'2.0.0'}]},
-            'status':{'conditions':[{'type':'Succeeded','status':'False'}]}}
-        cluster.calls.clear()
-        with patch.dict(os.environ, {'RUN_ID':FRONT,'RUN_NAME':'new-recovery','RUN_NAMESPACE':'devops',
-                                     'BASE_VERSION':'','RESUME_RUN':original_name}), \
-             patch.object(rc, 'Cluster', return_value=cluster), \
-             patch.object(rp, 'read_yaml', return_value=self.config), \
-             patch.object(rp, 'prepare', return_value={}) as prepare:
-            rc.main()
-        self.assertEqual(prepare.call_args.args[:3], (self.config,'2.0.0',UID))
-        self.assertFalse(any(call[0]=='create' for call in cluster.calls))
-
     def test_failed_actual_build_blocks_combined_proof(self):
         cluster = Cluster(self.saved, self.foundation)
         cluster.failed = True
@@ -182,14 +161,6 @@ class CandidateTest(unittest.TestCase):
         second = self.proof(cluster)
         self.assertEqual(first, second)
         self.assertEqual(len(cluster.objects), 3)
-
-    def test_checkpoint_pins_sources_and_survives_source_movement(self):
-        cluster = Cluster(self.saved, self.foundation)
-        first = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster)
-        with patch.object(rp, 'transport', side_effect=AssertionError('must use saved checkpoint')):
-            self.assertEqual(rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster), first)
-        with self.assertRaisesRegex(ValueError, 'checkpoint differs'):
-            rc.checkpoint(self.config, '3.0.0', UID, 'parent', cluster)
 
     def test_disabled_groups_are_skipped(self):
         inputs = copy.deepcopy(self.inputs)
@@ -266,43 +237,6 @@ class CandidateTest(unittest.TestCase):
         self.f.git(repo, 'commit', '-qm', 'bad record fixture')
         with self.assertRaisesRegex(ValueError, 'image differs'):
             rc.collect_combined(self.config, self.inputs, self.f.target, self.saved['inputsHash'], [], self.proof())
-
-    def test_prepare_stages_test_inputs_and_manifest_in_one_proposal_without_manual_commit(self):
-        self.config['seedTestInputs'] = True
-        original = {'release': {'type': 'normal', 'initialBaseline': True, 'databaseDependency': True},
-                    'changes': [{'type': 'application-foundation', 'component': '3scale'}], 'notes': 'preserve customer fields'}
-        (self.f.release / 'release-inputs.yaml').write_text(yaml.safe_dump(original))
-        self.f.git(self.f.release, 'add', '.')
-        self.f.git(self.f.release, 'commit', '-qm', 'existing customer input')
-        old_head = self.f.git(self.f.release, 'rev-parse', 'HEAD')
-        seed = ROOT / 'config/release/seed/release-inputs.yaml'
-        cluster = Cluster(self.saved, self.foundation)
-        saved = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster, seed_path=seed)
-        self.assertEqual(saved['selected'], {'backend':['acl-service'], 'frontend':['admin-portal'], 'foundation':['3scale']})
-        self.record_applications()
-        captured = rc.build_all(self.config, saved, UID, cluster, sleep=lambda _: None)
-        result = rp.prepare(self.config, '2.0.0', UID, self.f.API, seed_path=seed, captured=captured)
-        proposed = yaml.safe_load(self.f.git(self.f.release, 'show', 'release/proposals/'+UID+':release-inputs.yaml'))
-        self.assertEqual(proposed['notes'], 'preserve customer fields')
-        self.assertTrue(proposed['release']['databaseDependency'])
-        self.assertNotIn('changes', proposed)
-        self.assertEqual(proposed['components']['backend']['services'], ['acl-service'])
-        self.assertEqual(self.f.git(self.f.release, 'rev-parse', 'ocp'), old_head)
-        manifest = yaml.safe_load(self.f.git(self.f.release, 'show', 'release/proposals/'+UID+':'+result['manifest-path']))
-        self.assertEqual(manifest['inputs']['origin'], 'proposal')
-        self.assertEqual(manifest['inputs']['baseCommit'], old_head)
-        self.assertEqual(manifest['inputs']['sha256'], rp.fingerprint(proposed))
-        self.assertEqual(rp.prepare(self.config, '2.0.0', UID, self.f.API, seed_path=seed, captured=captured), result)
-
-    def test_readme_only_repository_needs_no_manual_input_commit(self):
-        self.config['seedTestInputs'] = True
-        self.f.git(self.f.release, 'rm', 'release-inputs.yaml')
-        self.f.git(self.f.release, 'commit', '-qm', 'README only')
-        cluster = Cluster(self.saved, self.foundation)
-        saved = rc.checkpoint(self.config, '2.0.0', UID, 'parent', cluster,
-                              seed_path=ROOT / 'config/release/seed/release-inputs.yaml')
-        self.assertEqual(set(k for k, v in saved['selected'].items() if v), {'backend','frontend','foundation'})
-        self.assertFalse((self.f.release / 'release-inputs.yaml').exists())
 
     def test_editing_ocp_during_builds_blocks_proposal(self):
         captured = self.proof()

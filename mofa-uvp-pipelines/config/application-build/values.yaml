@@ -274,13 +274,8 @@ foundationVersioning:
 releasePreparation:
   enabled: true
   # Prepare a versioned approval PR; Run executes only after merge.
-  runSelectedPipelines: false
   # Read the existing component selection from ocp without replacing it.
   seedTestInputs: false
-
-# Artifact-first candidate orchestration is disabled.
-releaseCandidate:
-  enabled: false
 
 # Prepare proposes a release; the authenticated merge hook starts the approved worker.
 releaseLifecycle:

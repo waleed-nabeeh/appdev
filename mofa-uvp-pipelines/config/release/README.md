@@ -31,15 +31,15 @@ are performed outside these workflows.
 
 1. Start **application-release-prepare** in devops, service account pipeline.
    Enter `target-environment: preprod` and the agreed product `base-version`,
-   for example `1.0.0` for the trial.
+   for example `1.0.0`.
 2. Prepare reads the selections, pins BE/FE and 3scale source commits, the source chart
    version and current 3scale GitOps baseline, then reserves the next RC in versioning/master,
-   and creates `releases/<RC>/release.yaml` on a temporary proposal branch.
+   and creates `releases/<RC>/release.yaml` on a proposal branch.
    It opens an approval PR targeting ocp. It does not build or update GitOps.
 3. Review the versioned manifest, approve and merge the PR. The ocp branch requires
    a blocking minimum-reviewer policy with at least one independent approval,
    requester votes excluded, and votes reset when the source changes. No bypass.
-   After merge the temporary proposal branch may be deleted.
+   After merge the proposal branch may be deleted.
 4. Merge automatically starts `release-pr-<PR-ID>-<merge-SHA>` through the
    authenticated release webhook. No release-version copy or manual Run is needed.
    The worker finds the immutable plan from the exact PR, independently verifies
@@ -200,7 +200,7 @@ validate with a real prepared/approved/merged PR and inspect service-hook histor
 
 The installed release Pipelines are **application-release-prepare**,
 **application-release-run**, and its internal **application-release-run-workflow**.
-Old Candidate/Resume and Execute names are not installed by the shared values.
+Use the Prepare and Run entries documented above.
 Helm removes its obsolete managed Pipeline resources during upgrade. Existing
 PipelineRun history is not explicitly deleted by this change.
 
@@ -213,9 +213,9 @@ inspect the original worker before retrying. Do not start manual Run concurrentl
 with the webhook. No automatic branch deletion is performed.
 
 Argo synchronization remains disabled. Success means GitOps updated and evidence
-recorded, not deployed/healthy. Unit testing remains disabled by request. This is
-supports normal and hotfix preparation; combined DR and full Foundation deployment
-acceptance remain separate work.
+recorded. Deployment health is validated by the deployment owner. Unit testing
+is controlled by the existing test flags. The combined release targets are preprod
+and prod; DR uses its separately documented operating procedure.
 
 ## Hotfix release
 
@@ -313,7 +313,7 @@ configuration. Completed chart digests and configuration hashes are retained in
 versioning for PROD promotion. Existing artifact-pinned approval plans retain their
 exact replay checks. Keep pipeline-driven Argo synchronization disabled as configured.
 
-## Argo owner wiring and remaining production work
+## Deployment ownership and acceptance
 
 The supplied Argo export's root does not load apps/backend.yaml or apps/frontend.yaml.
 The proposed [preprod root](../application-promotion/argocd/pre-production-root-app.yaml)
@@ -325,9 +325,8 @@ The release worker now binds the existing BE/FE promotion pipelines to a separat
 approved PROD manifest and the exact completed preprod execution evidence. Argo sync
 remains disabled. The separate 3scale PROD target updates envs/prod/chart-reference.yaml
 for the external deployment process.
-Deployment health acceptance, production source tags and combined DR promotion remain
-completion items. GitOps-only success does not establish
-application deployment health.
+Deployment health is accepted by the deployment owner. Production source tagging
+and combined DR promotion are not automated by this workflow.
 
 ## Database dependencies
 

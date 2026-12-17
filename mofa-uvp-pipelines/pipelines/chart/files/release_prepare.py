@@ -1,4 +1,4 @@
-"""Prepare an initial Foundation release proposal; never approve or deploy it."""
+"""Prepare versioned release manifests and approval pull requests."""
 import json
 from datetime import datetime, timezone
 import os
@@ -111,9 +111,9 @@ class Azure:
         require(len(existing) <= 1, 'Multiple active release PRs for the same proposal')
         pr = existing[0] if existing else self.call('POST', '/pullrequests', {
             'sourceRefName': source, 'targetRefName': target,
-            'title': 'Release ' + version + ' - initial trial',
-            'description': 'Review ' + manifest_path + '. Pinned source/configuration revisions and available artifact references are captured. Check the manifest workflow before execution. '
-                           'This PR does not deploy, approve itself or bypass branch policies. Database work remains external.',
+            'title': 'Release ' + version,
+            'description': 'Review ' + manifest_path + ' for the target environment, selected components and pinned source/artifact references. '
+                           'Independent approval and the configured branch policies are required. Coordinate database activities through the database management process.',
             'reviewers': [{'id': reviewer} for reviewer in reviewers]})
         require(pr.get('sourceRefName') == source and pr.get('targetRefName') == target
                 and pr.get('status') == 'active' and not pr.get('forkSource'), 'Unexpected release PR identity/status')
@@ -157,7 +157,7 @@ def stage_test_inputs(path, seed_path):
     previous = read_yaml(path) if path.exists() else {}
     release = {**seed['release'], **previous.get('release', {})}
     require(release.get('initialBaseline') is True and release.get('type') == 'normal',
-            'Automatic test inputs require the explicit initial normal trial')
+            'Input initialization requires normal release type and initialBaseline: true')
     require(type(release.get('databaseDependency')) is bool, 'databaseDependency must be a boolean')
     prepared = {**previous, 'release': release, 'components': seed['components']}
     prepared.pop('changes', None)  # Replace the obsolete component selector only.
@@ -168,10 +168,10 @@ def stage_test_inputs(path, seed_path):
 
 
 def selection(inputs):
-    """Normalize the editable three-section input and retain old changes inputs."""
+    """Normalize component-group and changes-list release inputs."""
     if 'components' not in inputs:
         return inputs.get('changes', [])
-    require('changes' not in inputs, 'Use components or legacy changes, not both')
+    require('changes' not in inputs, 'Use one release selection format: components or changes')
     groups = inputs['components']
     require(isinstance(groups, dict) and not set(groups) - {'backend', 'frontend', 'foundation'}, 'Unknown component group')
     changes = []
@@ -192,7 +192,7 @@ def selection(inputs):
 def collect(config, inputs, input_commit, input_hash, database_scripts=None, foundation_run=None, *, require_source_head=True):
     release = inputs.get('release', {})
     database_scripts = database_scripts or []
-    require(release.get('initialBaseline') is True, 'This increment requires explicit initialBaseline: true; production-delta handling is not enabled')
+    require(release.get('initialBaseline') is True, 'Release input schema requires initialBaseline: true')
     require(release.get('type', 'normal') == 'normal' or (release.get('type') == 'hotfix' and foundation_run is not None),
             'Hotfix Foundation inputs require approved execution evidence')
     require(type(release.get('databaseDependency', False)) is bool, 'databaseDependency must be a boolean')
@@ -256,7 +256,7 @@ def prepare(config, base_version, run_id, api_factory=Azure, seed_path=Path('/co
             'Enter the agreed product base-version as X.Y.Z; no product version is assumed')
     require(re.fullmatch(r'[a-zA-Z0-9-]{1,100}', run_id), 'Invalid PipelineRun identity')
     require(isinstance(config.get('reviewers', []), list) and all(isinstance(r, str) and re.fullmatch(r'[0-9a-fA-F-]{36}', r) for r in config.get('reviewers', [])), 'Reviewers must be Azure identity IDs')
-    require(config['revision'] == 'ocp', 'Release preparation is restricted to the ocp trial branch')
+    require(config['revision'] == 'ocp', 'Release preparation requires the configured ocp release branch')
     require(not direct or (captured is not None and not planner and not captured.get('seedTestInputs')),
             'Manual release requires completed builds from committed inputs')
     release_store = ReleaseCatalog({**config['foundationVersioning'], 'directory': 'releases'})

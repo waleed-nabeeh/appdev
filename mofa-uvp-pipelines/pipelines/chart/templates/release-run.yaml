@@ -1,26 +1,27 @@
-{{- define "release.candidateEntrySpec" }}
+{{- define "release.runEntrySpec" }}
+{{- $input := ternary "release-version" "pr-id" (.byVersion | default false) }}
 spec:
-  description: {{ if .manual }}Run committed ocp inputs through selected builds and GitOps updates, then record the release on ocp without a PR. Argo sync remains disabled.{{ else }}Start the combined initial trial, automatically staging the test inputs when configured. Follow the timed child worker through builds and one approval PR.{{ end }}
+  description: Execute an approved merged release PR. Launches a timed worker; verifies approval before release branches/builds and records GitOps-only completion.
   params:
-    - name: base-version
+    - name: {{ $input }}
       type: string
-      description: Agreed product X.Y.Z for the next release candidate.
+      description: {{ if .byVersion }}Prepared RC or production version X.Y.Z-YYYY-MM-DD; the merged approval PR is verified automatically.{{ else }}Merged release approval PR number; exact manifest and source commits are resolved automatically.{{ end }}
   results:
     - {name: pipeline-run, value: $(tasks.launch.results.pipeline-run)}
   tasks:
     - name: launch
       params:
-        - {name: base-version, value: $(params.base-version)}
+        - {name: {{ $input }}, value: $(params.{{ $input }})}
       taskSpec:
         params:
-          - {name: base-version, type: string}
+          - {name: {{ $input }}, type: string}
         results:
           - name: pipeline-run
         steps:
           - name: launch
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
-              - {name: BASE_VERSION, value: $(params.base-version)}
+              - {name: RELEASE_INPUT, value: $(params.{{ $input }})}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
               - {name: RUN_SERVICE_ACCOUNT, value: {{ .Values.serviceAccount.name | quote }}}
@@ -28,16 +29,16 @@ spec:
             script: |
               #!/usr/bin/env python3
               import json, os, pathlib, re, subprocess
-              version = os.environ['BASE_VERSION']
-              if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
-                  raise SystemExit('Enter agreed product base-version X.Y.Z')
+              version = os.environ['RELEASE_INPUT']
+              if not re.fullmatch(r'{{ if .byVersion }}(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(?:rc\.[1-9][0-9]*|[0-9]{4}-[0-9]{2}-[0-9]{2}){{ else }}[1-9][0-9]{0,9}{{ end }}', version):
+                  raise SystemExit('Enter {{ if .byVersion }}the prepared RC or production release version{{ else }}the merged release approval PR number{{ end }}')
               uid = os.environ['RUN_ID']
               if not re.fullmatch(r'[0-9a-f-]{36}', uid):
                   raise SystemExit('Invalid launcher UID')
-              name = 'release-candidate-' + uid
-              spec = {'pipelineRef': {'name': 'application-release-candidate-workflow'},
+              name = 'release-run-' + uid
+              spec = {'pipelineRef': {'name': 'application-release-run-workflow'},
                       'taskRunTemplate': {'serviceAccountName': os.environ['RUN_SERVICE_ACCOUNT']},
-                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': 'base-version', 'value': version}{{ if .manual }}, {'name': 'manual-release', 'value': 'true'}{{ end }}]}
+                      'timeouts': {'pipeline': '5h0m0s', 'tasks': '4h50m0s'}, 'params': [{'name': '{{ $input }}', 'value': version}]}
               resource = {'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun',
                           'metadata': {'name': name, 'namespace': os.environ['RUN_NAMESPACE'],
                                        'labels': {'customer.mofa.gov.sa/launcher': uid}}, 'spec': spec}
@@ -53,13 +54,13 @@ spec:
                   actual['spec'].get('params') != spec['params'] or actual['spec'].get('pipelineRef') != spec['pipelineRef']):
                   raise SystemExit('Existing worker differs from requested inputs')
               pathlib.Path(os.environ['RESULT']).write_text(name)
-              print('Started/reused worker: ' + name + '. Follow this child through all builds and {{ if .manual }}manual release recording on ocp{{ else }}approval PR creation{{ end }}.')
+              print('Started/reused worker: ' + name + '. Follow this child through approval verification, builds and GitOps execution recording.')
 {{- end }}
-{{- if and .Values.releaseCandidate.enabled .Values.releasePreparation.enabled }}
+{{- if and .Values.releaseLifecycle.enabled .Values.releasePreparation.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: release-candidate
+  name: release-run
 rules:
   - apiGroups: [tekton.dev]
     resources: [pipelineruns]
@@ -67,14 +68,11 @@ rules:
   - apiGroups: [tekton.dev]
     resources: [taskruns]
     verbs: [get]
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [get, create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: release-candidate
+  name: release-run
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount.name }}
@@ -82,39 +80,36 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: release-candidate
+  name: release-run
 ---
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: application-release-candidate
-{{ include "release.candidateEntrySpec" . }}
----
-apiVersion: tekton.dev/v1
-kind: Pipeline
-metadata:
-  name: application-release-candidate-workflow
+  name: application-release-run-workflow
 spec:
-  description: Coordinate selected actual builds and collect one pinned manifest. Default creates an approval PR; manual-release records directly on ocp. Argo deployment health is not checked.
+  description: Verify the merged release PR, build applications from approved release revisions, run pinned 3scale CI and record preprod GitOps outcome. PROD uses approved promotion with no rebuilding; Argo sync stays disabled.
   params:
-    - {name: base-version, type: string, default: ""}
-    - {name: resume-run, type: string, default: ""}
+    - {name: pr-id, type: string, default: ""}
+    - {name: release-version, type: string, default: ""}
+    - {name: merge-commit, type: string, default: ""}
   results:
-{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+{{- range $name := list "release-version" "execution-record" }}
     - {name: {{ $name }}, value: $(tasks.coordinate.results.{{ $name }})}
 {{- end }}
   tasks:
     - name: coordinate
       retries: 1
       params:
-        - {name: base-version, value: $(params.base-version)}
-        - {name: resume-run, value: $(params.resume-run)}
+        - {name: pr-id, value: $(params.pr-id)}
+        - {name: release-version, value: $(params.release-version)}
+        - {name: merge-commit, value: $(params.merge-commit)}
       taskSpec:
         params:
-          - {name: base-version, type: string}
-          - {name: resume-run, type: string}
+          - {name: pr-id, type: string}
+          - {name: release-version, type: string}
+          - {name: merge-commit, type: string}
         results:
-{{- range $name := list "release-version" "manifest-path" "manifest-commit" "pull-request-id" "pull-request-url" }}
+{{- range $name := list "release-version" "execution-record" }}
           - name: {{ $name }}
 {{- end }}
         volumes:
@@ -122,21 +117,26 @@ spec:
             configMap: {name: release-prepare-config}
           - name: git-credentials
             secret: {secretName: git-credentials}
+          - name: registry-auth
+            secret: {secretName: registry-auth}
         steps:
           - name: coordinate
             image: {{ .Values.threeScaleCi.toolsImage | quote }}
             env:
+              - {name: RELEASE_STAGE, value: execute}
               - {name: HOME, value: /tmp/home}
               - {name: GIT_TERMINAL_PROMPT, value: "0"}
               - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
-              - {name: BASE_VERSION, value: $(params.base-version)}
-              - {name: RESUME_RUN, value: $(params.resume-run)}
+              - {name: PR_ID, value: $(params.pr-id)}
+              - {name: RELEASE_VERSION, value: $(params.release-version)}
+              - {name: MERGE_COMMIT, value: $(params.merge-commit)}
               - {name: RUN_ID, value: $(context.pipelineRun.uid)}
               - {name: RUN_NAME, value: $(context.pipelineRun.name)}
               - {name: RUN_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             volumeMounts:
               - {name: configuration, mountPath: /configuration, readOnly: true}
               - {name: git-credentials, mountPath: /credentials/git, readOnly: true}
+              - {name: registry-auth, mountPath: /credentials/registry, readOnly: true}
             script: |
               #!/bin/bash
               set -euo pipefail
@@ -145,5 +145,19 @@ spec:
               cp -R /credentials/git/. "$HOME"/
               chmod -R go-rwx "$HOME"
               git config --global credential.helper store
-              python3 /configuration/release_candidate.py
+              auth=/credentials/registry/config.json
+              [ -s "$auth" ] || auth=/credentials/registry/.dockerconfigjson
+              test -s "$auth"
+              export HELM_REGISTRY_CONFIG="$auth"
+              export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
+              python3 /configuration/release_lifecycle.py
+{{- end }}
+
+{{- if and .Values.releaseLifecycle.enabled .Values.releasePreparation.enabled }}
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: application-release-run
+{{ include "release.runEntrySpec" (dict "Values" .Values "Release" .Release "byVersion" true) }}
 {{- end }}

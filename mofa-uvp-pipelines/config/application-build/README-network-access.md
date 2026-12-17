@@ -11,7 +11,7 @@ validates endpoint access from the relevant build locations.
 | Hub pipeline Pods / actual egress or SNAT addresses | Internal Azure DevOps and Quay | Git checkout, package downloads, image pulls/pushes and GitOps updates. |
 | Approved package-acquisition host/service | External package endpoints below | Populate internal feeds with approved package versions and dependencies. |
 | Approved image-transfer host | External image endpoints below, then internal Quay | Import approved base and tool images. |
-| Hub build Pods, only if temporary external access is approved | Approved proxy, then external package endpoints | Continue the current builds before all dependencies are hosted internally. |
+| Hub build Pods, when external package access is approved | Approved proxy, then external package endpoints | Continue the current builds before all dependencies are hosted internally. |
 
 The proposed application proxy is `172.24.223.254:8080` (TCP). The infrastructure
 proxy previously used is `100.64.255.227:3128` (TCP). Select the approved route;
@@ -170,8 +170,9 @@ is not a request to allow Docker Desktop telemetry, update or account-UI URLs.
    packages, native binaries and base images are served internally.
 
 Trust the approved CA in the transfer host and relevant build images. TLS
-verification bypass is a temporary diagnostic setting, not a firewall rule or
-the final trust configuration. Do not include PATs, license-key URL paths or
+verification is currently disabled for the configured DMZ registry path; enable it
+after installing the approved registry CA. Firewall access and certificate trust
+are separate controls. Do not include PATs, license-key URL paths or
 signed CDN query strings in access requests or shared logs.
 
 ## References

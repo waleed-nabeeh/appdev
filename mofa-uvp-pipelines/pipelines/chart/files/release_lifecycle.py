@@ -16,7 +16,7 @@ from foundation_versioning import fingerprint, require, files
 
 def target_environment(config, requested):
     require(requested in ('preprod', 'prod', 'dr'), 'Choose target-environment preprod, prod or dr')
-    require(requested != 'dr', 'Combined DR promotion is not enabled yet')
+    require(requested != 'dr', 'Combined release targets are preprod and prod; DR is outside this workflow')
     if requested == 'prod':
         require(config.get('promotion', {}).get('enabled') is True, 'Production promotion is not configured')
         return requested
@@ -276,7 +276,7 @@ def approved(config, pr_id, api_factory=rp.Azure):
     promotion = manifest['release'].get('workflow') == 'promotion'
     require((re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}' if promotion else r'[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+', version)) and
             manifest['release'].get('workflow') in ('approval-first', 'promotion') and manifest['release'].get('initialBaseline') is True,
-            'Use an approval-first initial release plan; artifact-first trial proposals cannot be executed here')
+            'Use a versioned approval-first or promotion release manifest')
     require(manifest.get('evidence', {}).get('versioningRevision') == config['foundationVersioning']['revision'], 'Versioning branch differs from approved plan')
     require(manifest['release'].get('environment'),
             'Approved manifest has no target environment; create a fresh Prepare PR after the chart update')
@@ -339,7 +339,7 @@ def foundation_preflight(config, manifest):
         require(c['component'] == '3scale' and c['chart'] == 'threescale-crs' and c['registry'] == config['threeScale']['registry'], 'Unexpected approved Foundation artifact')
         target = c['configuration']
         require((target['repository'], target['branch'], target['directory']) == (config['threeScale']['gitopsRepository'],
-                config['threeScale']['branch'], config['threeScale']['valuesDirectory']), 'Foundation target differs from configured trial')
+                config['threeScale']['branch'], config['threeScale']['valuesDirectory']), 'Foundation target differs from the configured environment')
         git = rp.transport(target['repository'], target['branch'])
         with tempfile.TemporaryDirectory(prefix='release-foundation-check-') as directory:
             repo = git.checkout(Path(directory))

@@ -266,7 +266,6 @@ foundationVersioning:
 # Release preparation creates the versioned manifest and approval PR.
 releasePreparation:
   enabled: false
-  runSelectedPipelines: false
   seedTestInputs: false
   repository: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/UnifiedVisa-Releases
   revision: ocp
@@ -274,9 +273,6 @@ releasePreparation:
   environment: preprod
   apiVersion: "6.0"
   reviewers: []
-
-releaseCandidate:
-  enabled: false
 
 # Approved preprod releases and production artifact promotion; Argo sync is configured separately.
 releaseLifecycle:

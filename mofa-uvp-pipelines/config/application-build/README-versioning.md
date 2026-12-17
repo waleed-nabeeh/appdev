@@ -171,19 +171,20 @@ with the original PVC, the Helm-managed `threescale-ci-config` mounted at `/conf
 `TARGET_ENVIRONMENT=preprod`, and the same Git Secret/HOME/store initialization as the
 installed recording task. It does not rebuild, publish a chart or change GitOps.
 
-This increment supplies Foundation evidence. `UnifiedVisa-Releases/ocp` remains the
-release input and future approval-manifest repository. Approval PR preparation,
-merged-approval verification, release execution and production promotion orchestration
-remain separate work. Argo integration stays disabled in the current trial.
+Foundation evidence is consumed by the release workflows in
+`UnifiedVisa-Releases/ocp`: Prepare creates the approval manifest, merge starts
+execution, and completed preprod evidence is reused for PROD promotion. See the
+[release workflow guide](../release/README.md#release-workflow-quick-reference).
+Application deployment synchronization remains externally managed.
 
 References: [Red Hat task and pipeline documentation](https://docs.redhat.com/en/documentation/red_hat_openshift_pipelines/1.20/html-single/creating_cicd_pipelines/creating_cicd_pipelines),
 [Tekton task retries](https://tekton.dev/docs/pipelines/pipelines/#using-the-retries-field),
 [Git non-fast-forward protection](https://git-scm.com/docs/git-push#_note_about_fast_forwards).
-The customer Operator version has not been freshly inspected; these changes retain
-existing `tekton.dev/v1` inline Tasks and standard `retries` fields.
+The platform must serve `tekton.dev/v1` and support inline Tasks and task retries.
+Confirm API compatibility during installation acceptance.
 
-The next initial-release increment adds configuration `sourceRepository` and
-`sourceCommit` to Foundation snapshots, separately from the original chart provenance.
+Foundation configuration snapshots include `sourceRepository` and `sourceCommit`,
+separately from the original chart provenance.
 A refresh with the updated 3scale pipeline may create an empty GitOps commit for
 unchanged generated files so that older snapshots remain immutable. Initial product
 candidate reservations use the separate `releases/` root, leaving both application

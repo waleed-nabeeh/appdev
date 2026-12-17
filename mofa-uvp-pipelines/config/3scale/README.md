@@ -170,7 +170,7 @@ live Argo synchronization remains outside the pipeline.
 6. Record the chart in `uvisa-versioning`, then commit `values.yaml`, `openapi.yaml`
    and `vault-inventory.yaml` under the selected values directory. Import and remove
    the legacy `release.yaml` when present; record the resulting GitOps commit centrally. With `threeScaleCi.argocd.enabled: false`
-   (the default and current trial setting), Application YAML is not read or changed,
+   (the configured default), Application YAML is not read or changed,
    no Application mapping is required, and no Argo API calls are performed.
 7. When Argo integration is explicitly enabled later, validate the configured
    existing Application before any publication and update its OCI chart/external
@@ -231,8 +231,7 @@ before the first sync. `Synced/Healthy` is not a substitute for functional API t
   installed OpenShift GitOps version before enabling the OCI Application transition.
 - When `threeScaleCi.argocd.enabled` is true, configure `applicationFile` per environment: an existing single-document Argo
   Application YAML inside that GitOps branch. No guessed path or Application seed
-  is generated. It must track the selected branch. Disable automatic sync for the
-  trial so publication cannot unexpectedly deploy.
+  is generated. It must track the selected branch. Use manual synchronization for release-controlled deployments.
 - The parent/root or agreed GitOps process must actually load that Application file.
   Merely committing an Application to Git does not apply its spec to the cluster.
   Set its real name/Argo namespace in values; defaults are configurable mappings.
@@ -283,11 +282,11 @@ Set `first-deployment: "true"` only after reviewing a genuinely absent environme
 it never ignores an incomplete existing baseline. Empty or nonexistent branches fail.
 
 After the run, inspect the `preprod` Git diff and OCI reference/digest.
-Only the four environment files are written while Argo integration is disabled.
+Changes are scoped to generated environment files and their catalog metadata migration while Argo integration is disabled.
 The existing Application files and legacy Git chart remain unchanged. Success
 means chart publication and Git update, not deployment. A no-change rerun reuses
 the chart and Git commit. Existing Argo automated sync policies are not changed by
-this setting; the isolated trial branch must remain unwatched.
+this setting; the deployment owner controls reconciliation for the target branch.
 
 For later pipeline-driven sync, explicitly enable `threeScaleCi.argocd.enabled`,
 configure the existing Application file, and set `threeScaleCi.argocdRbac.enabled: true` and its actual

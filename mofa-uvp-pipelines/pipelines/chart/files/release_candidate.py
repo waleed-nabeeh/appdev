@@ -1,7 +1,6 @@
-"""Coordinate existing trial pipelines, then propose one pinned release manifest."""
+"""Shared component selection, build coordination and release evidence collection."""
 import copy
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +8,7 @@ import tempfile
 import time
 
 import release_prepare as rp
-from foundation_versioning import Catalog, fingerprint, require
+from foundation_versioning import Catalog, require
 
 
 def validate_selection(config, inputs):
@@ -49,7 +48,7 @@ class Cluster:
         if result.returncode == 0:
             return json.loads(result.stdout)
         existing = self.get(resource['kind'], resource['metadata']['name'])
-        require(existing is not None, 'Cannot create coordinator checkpoint or child PipelineRun; inspect quota/RBAC')
+        require(existing is not None, 'Cannot create child PipelineRun; inspect quota/RBAC')
         return existing
 
 
@@ -59,50 +58,6 @@ def results(run):
 
 def outcome(run):
     return next((c.get('status') for c in run.get('status', {}).get('conditions', []) if c.get('type') == 'Succeeded'), 'Unknown')
-
-
-def checkpoint(config, base_version, run_id, run_name, cluster, seed_path=Path('/configuration/release-inputs.yaml')):
-    require(re.fullmatch(r'[0-9a-f-]{36}', run_id), 'Invalid coordinator PipelineRun UID')
-    require(re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', base_version), 'Supply agreed product base-version X.Y.Z')
-    require(config['revision'] == 'ocp', 'Combined trial reads release inputs only from ocp')
-    key = 'release-candidate-' + run_id
-    identity = fingerprint({'config': config, 'baseVersion': base_version})
-    existing = cluster.get('configmap', key)
-    if existing:
-        saved = json.loads(existing['data']['checkpoint.json'])
-        require(saved['identity'] == identity and existing.get('immutable') is True and
-                any(owner.get('uid') == run_id and owner.get('name') == run_name for owner in existing.get('metadata', {}).get('ownerReferences', [])),
-                'Existing coordinator checkpoint differs')
-        return saved
-    release = rp.transport(config['repository'], config['revision'])
-    with tempfile.TemporaryDirectory(prefix='candidate-inputs-') as directory:
-        repo = release.checkout(Path(directory))
-        path = rp.safe_path(repo, config['inputsFile'])
-        inputs = rp.stage_test_inputs(path, seed_path) if config.get('seedTestInputs', False) else rp.read_yaml(path, label='ocp release-inputs.yaml')
-        selected = validate_selection(config, inputs)
-        require(inputs['release'].get('type','normal') == 'normal', 'Hotfix must use approval-first release preparation')
-        saved = {'identity': identity, 'inputsCommit': release.git(repo, 'rev-parse', 'HEAD').stdout.strip(),
-                 'inputsHash': fingerprint(inputs), 'selected': selected, 'sources': {}}
-        if config.get('seedTestInputs', False):
-            saved['seedTestInputs'] = True
-    for scope, names in selected.items():
-        if not names:
-            continue
-        settings = config['threeScale'] if scope == 'foundation' else config['applications'][scope]
-        url = settings['sourceRepository']
-        branch = settings['sourceRevision']
-        source = rp.transport(url, branch)
-        with tempfile.TemporaryDirectory(prefix='candidate-source-') as directory:
-            head = source.git(Path(directory), 'ls-remote', '--exit-code', source.url, 'refs/heads/' + branch).stdout.split()
-        require(len(head) == 2 and re.fullmatch(r'[0-9a-f]{40}', head[0]), 'Cannot capture selected source branch')
-        saved['sources'][scope] = {'commit': head[0], 'repository': url, 'branch': branch}
-    resource = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': key, 'namespace': cluster.namespace,
-                'labels': {'app.kubernetes.io/part-of': 'release-candidate'},
-                'ownerReferences': [{'apiVersion': 'tekton.dev/v1', 'kind': 'PipelineRun', 'name': run_name, 'uid': run_id}]},
-                'immutable': True, 'data': {'checkpoint.json': json.dumps(saved, sort_keys=True)}}
-    actual = cluster.create(resource)
-    require(actual.get('immutable') is True and actual['data'] == resource['data'], 'Competing coordinator checkpoint differs')
-    return saved
 
 
 def child_spec(config, saved, scope, run_id, namespace):
@@ -261,45 +216,3 @@ def collect_combined(config, inputs, input_commit, input_hash, scripts, captured
                     'source': copy.deepcopy(source), 'build': {**run, 'versioningRecord': path},
                     'configuration': {**settings['gitops'], 'commit': record['gitopsCommit']}})
     return manifest
-
-
-def main():
-    config = rp.read_yaml(Path('/configuration/config.yaml'), projected_root=Path('/configuration'))
-    require(os.environ.get('MANUAL_RELEASE', 'false') in ('true', 'false'), 'manual-release must be true or false')
-    manual = os.environ.get('MANUAL_RELEASE', 'false') == 'true'
-    if manual:
-        config = {**config, 'seedTestInputs': False}
-    cluster = Cluster(os.environ['RUN_NAMESPACE'])
-    run_id, run_name = os.environ['RUN_ID'], os.environ['RUN_NAME']
-    base_version = os.environ.get('BASE_VERSION', '')
-    resume = os.environ.get('RESUME_RUN', '')
-    if resume:
-        require(re.fullmatch(r'release-candidate-[0-9a-f-]{36}', resume), 'Enter the original failed release-candidate worker name')
-        original = cluster.get('pipelinerun', resume)
-        require(original is not None and original['spec'].get('pipelineRef', {}).get('name') == 'application-release-candidate-workflow' and
-                outcome(original) == 'False' and original['spec'].get('taskRunTemplate', {}).get('serviceAccountName') == config['serviceAccount'],
-                'Resume requires the original failed coordinator worker with the configured service account')
-        params = {p['name']: p['value'] for p in original['spec'].get('params', [])}
-        require(not params.get('resume-run'), 'Resume the original coordinator, not another recovery run')
-        base_version = params.get('base-version', '')
-        manual = params.get('manual-release', 'false') == 'true'
-        if manual:
-            config = {**config, 'seedTestInputs': False}
-        run_id, run_name = original['metadata']['uid'], original['metadata']['name']
-        require(cluster.get('configmap', 'release-candidate-' + run_id) is not None,
-                'Original retry checkpoint is missing; cannot safely reuse completed work')
-        print('Resuming completed work from: ' + run_name, flush=True)
-    saved = checkpoint(config, base_version, run_id, run_name, cluster)
-    captured = build_all(config, saved, run_id, cluster, reuse_only=bool(resume))
-    result = rp.prepare(config, base_version, run_id, captured=captured, direct=manual)
-    for name, value in result.items():
-        (Path('/tekton/results') / name).write_text(value)
-
-
-if __name__ == '__main__':
-    try:
-        main()
-    except Exception as error:
-        print('Release candidate failed: ' + (str(error) if isinstance(error, ValueError) else
-              'inspect selected child runs, repository access, API connectivity and CA trust'), flush=True)
-        raise SystemExit(1)

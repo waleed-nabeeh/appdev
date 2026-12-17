@@ -44,25 +44,16 @@ def candidate_render(enabled)
 end
 candidate_before = candidate_render(false)
 candidate_after = candidate_render(true)
-candidate_before.each { |key, value| check(candidate_after[key] == value, "Candidate altered existing resource #{key}") }
-check((candidate_after.keys - candidate_before.keys).sort == [
-  ['Role', 'release-candidate'], ['RoleBinding', 'release-candidate'],
-  ['Pipeline', 'application-release-candidate'], ['Pipeline', 'application-release-candidate-workflow'], ['Pipeline','application-release-resume']].sort, 'Unexpected coordinator resources')
-entry = candidate_after.fetch(['Pipeline', 'application-release-candidate'])['spec']
-worker = candidate_after.fetch(['Pipeline', 'application-release-candidate-workflow'])['spec']
-check(entry['params'].map { |p| p['name'] } == ['base-version'] && !entry.key?('workspaces'), 'Coordinator must require only product version')
-check(worker['tasks'][0]['retries'] == 1, 'Coordinator retry changed')
-role = candidate_after.fetch(['Role', 'release-candidate'])['rules']
-check(role == [{'apiGroups'=>['tekton.dev'],'resources'=>['pipelineruns'],'verbs'=>['get','create']},
-               {'apiGroups'=>['tekton.dev'],'resources'=>['taskruns'],'verbs'=>['get']},
-               {'apiGroups'=>[''],'resources'=>['configmaps'],'verbs'=>['get','create']}], 'Coordinator RBAC must only read TaskRuns and never patch/delete resources')
+check(candidate_after == candidate_before, 'Removed release flags must not enable additional Pipelines or RBAC')
+retired = %w[application-release-candidate application-release-candidate-workflow application-release-resume application-release-execute application-release-execute-workflow application-3scale-promotion application-3scale-prod]
+check(candidate_after.values.none? { |d| d['kind'] == 'Pipeline' && retired.include?(d.dig('metadata','name')) }, 'Retired Pipeline rendered')
 config = YAML.safe_load(candidate_after.fetch(['ConfigMap', 'release-prepare-config'])['data']['config.yaml'])
 %w[backend frontend].each do |scope|
-  check(config.dig('applications', scope, 'sourceRevision') == 'preprod', 'Combined trial must preserve current application sources')
-  check(config.dig('applications', scope, 'gitops', 'branch') == 'pre-production', 'Combined trial must preserve application GitOps branch')
+  check(config.dig('applications', scope, 'sourceRevision') == 'preprod', 'Release configuration must preserve current application sources')
+  check(config.dig('applications', scope, 'gitops', 'branch') == 'pre-production', 'Release configuration must preserve application GitOps branch')
 end
-check(config.dig('threeScale', 'branch') == 'preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale trial mapping')
-puts 'PASS: combined coordinator opt-in parity, single input, bounded RBAC and existing branch mappings'
+check(config.dig('threeScale', 'branch') == 'preprod' && config.dig('threeScale', 'sourceRevision') == 'dev', 'Wrong 3scale environment mapping')
+puts 'PASS: active release inventory, retired Pipeline exclusion and existing branch mappings'
 
 lifecycle_docs = lambda do |enabled|
   output, error, status = Open3.capture3('helm', 'template', 'release-pipeline', './pipelines/chart', '-n', 'devops',
