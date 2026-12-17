@@ -153,10 +153,10 @@ updates already committed to the application repository.
 ## Managing this chart through Argo CD
 
 The bootstrap Application is [config/argocd/mofa-pipelines-application.yaml](config/argocd/mofa-pipelines-application.yaml).
-It points to centralized-pipeline/master with the mofa-uvp-pipelines folder retained
-at repository root, uses the visa-argocd namespace and default AppProject, and keeps
-synchronization manual. These repository settings follow the supplied checkout;
-confirm the intended live branch, Argo instance namespace and AppProject before applying.
+It points to RedHat_HelmCharts/test-repo with the mofa-uvp-pipelines folder retained
+at repository root, uses the visa-argocd namespace and infra-platforms AppProject,
+and keeps synchronization manual. These settings match the customer installation
+selection; confirm repository access and controller permissions before applying.
 After publishing the package to that repository, apply from the package directory:
 
 ```bash
@@ -214,6 +214,28 @@ render must succeed without credential files:
 helm template release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml > /tmp/pipeline-manifests.yaml
 ```
+
+If sync reports that the Argo application controller cannot patch resources in
+devops, the platform administrator must authorize namespace management. Changing
+AppProject membership does not grant Kubernetes ServiceAccount permissions.
+For an Operator-managed Argo instance in visa-argocd, inspect existing ownership:
+
+```bash
+oc get namespace devops --show-labels
+```
+
+If the namespace has no other Argo owner, the administrator can configure it with:
+
+```bash
+oc label namespace devops argocd.argoproj.io/managed-by=visa-argocd
+```
+
+The GitOps Operator provisions namespace-management RBAC. Preserve any existing
+different managed-by value until the platform owner approves the ownership change.
+Refresh the Application and retry manual sync with Prune unchecked. Namespace
+management does not grant cluster-scoped binding permissions; the three Trigger
+ClusterRoleBindings require the controller's approved cluster-level access too.
+See [Red Hat namespace management](https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.20/html/multitenancy/multitenancy-support-in-gitops).
 
 After Argo takes ownership, stop Helm upgrades/rollbacks for these same resources.
 Do not run helm uninstall: it can delete the live installation. Keep Helm history

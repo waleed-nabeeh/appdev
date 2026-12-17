@@ -4,10 +4,10 @@ metadata:
   name: mofa-pipelines
   namespace: visa-argocd
 spec:
-  project: default
+  project: infra-platforms
   source:
-    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/centralized-pipeline
-    targetRevision: master
+    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/RedHat_HelmCharts
+    targetRevision: test-repo
     path: mofa-uvp-pipelines/pipelines/chart
     helm:
       version: v3
