@@ -290,7 +290,7 @@ releaseLifecycle:
     # Reuse the existing authenticated Azure webhook Secret.
     authSecret: backend-pr-webhook-auth
     credentials:
-      create: true
+      create: false
 
 # Coverity source analysis for every selected catalog service. Upload needs per-service streams.
 coverity:

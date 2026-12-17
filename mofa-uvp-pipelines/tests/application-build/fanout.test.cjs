@@ -6,7 +6,7 @@ const {selectDiff} = require('../../pipelines/chart/files/backend-dispatch.js');
 function check(ok, message) { if (!ok) throw new Error(message); }
 function reject(fn) { let failed = false; try { fn(); } catch (_) { failed = true; } check(failed, 'Expected rejection'); }
 function rendered(extra = []) {
-  const output = execFileSync('helm', ['template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'versioning.enabled=false', ...extra], {encoding: 'utf8'});
+  const output = execFileSync('helm', ['template', 'release-pipeline', 'pipelines/chart', '-n', 'devops', '-f', 'config/application-build/values.yaml', '--set', 'releaseLifecycle.triggers.credentials.create=false', '--set', 'versioning.enabled=false', ...extra], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
   const docs = []; yaml.loadAll(output, d => { if (d) docs.push(d); }); return docs;
 }
 const documents = rendered();

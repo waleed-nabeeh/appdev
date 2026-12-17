@@ -5,6 +5,9 @@ For coordinated releases use the [release workflow quick reference](../release/R
 Install Helm chart `pipelines/chart` as release `release-pipeline` in namespace
 `devops`, using this directory's values.yaml. Keep all relative paths together.
 
+For Argo CD installation and the existing Helm ownership handoff, use the
+[chart installation guide](../../README.md#managing-this-chart-through-argo-cd).
+
 ## Active configuration
 
 | Purpose | Repository | Branch | Path |

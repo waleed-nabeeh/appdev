@@ -91,14 +91,15 @@ AppProjects, destinations and named Application permissions.
 Run from the repository root after active PipelineRuns finish:
 
 ```bash
-helm lint ./pipelines/chart -f config/application-build/values.yaml \
-  --set releaseLifecycle.triggers.credentials.create=false
+helm lint ./pipelines/chart -f config/application-build/values.yaml
 helm upgrade --install release-pipeline ./pipelines/chart -n devops \
   -f config/application-build/values.yaml
 ```
 
-The credential override above is for offline lint only. The actual upgrade reuses
-the installed webhook Secret; normal upgrades need no password argument.
+The shared values reuse the installed webhook Secret with
+releaseLifecycle.triggers.credentials.create=false. No password argument is needed.
+For first-time credential provisioning, use the documented secure Secret process
+before installing these resources.
 
 Verify the installation:
 
@@ -113,6 +114,63 @@ Do not create a second Helm release or overlapping Argo owner for the same resou
 For pipeline rollback use `helm rollback release-pipeline <revision> -n devops`.
 Application rollback is a separate GitOps change; Helm rollback does not undo image
 updates already committed to the application repository.
+
+## Managing this chart through Argo CD
+
+Argo manages the pipeline installation here; the separate pipeline setting for
+application Argo synchronization remains disabled. Publish the package with both
+pipelines/chart and config/application-build/values.yaml; chart defaults alone do
+not enable the customer configuration. Use these source settings:
+
+| Argo setting | Value |
+| --- | --- |
+| Destination | Existing Hub cluster, namespace devops |
+| Git path if this package is the repository root | pipelines/chart |
+| Git path if the repository contains the package folder | mofa-uvp-pipelines/pipelines/chart |
+| Helm release name | release-pipeline |
+| Helm values file, relative to chart | ../../config/application-build/values.yaml |
+| Initial sync | Manual; automated pruning and self-heal off during handoff |
+
+Use the actual reviewed repository URL and revision when creating the Argo
+Application. Keep the release name to preserve listener RoleBinding names and
+other generated resource identities. Do not point Argo at the configuration
+directory or raw templates as a plain YAML directory.
+
+Before the first sync:
+
+1. Finish active PipelineRuns. Retain the current Helm values, manifest and revision.
+2. Confirm the Argo AppProject and controller can manage the rendered resources in
+   devops and the named promotion Roles/RoleBindings in visa-argocd, plus the three
+   cluster-scoped Trigger ClusterRoleBindings. The chart references the existing
+   Tekton Trigger ClusterRoles; it does not install Operators or grant the Argo
+   controller its own administrative permissions.
+3. Confirm Pipelines/Triggers, OpenShift Routes and the served ExternalSecret API
+   (currently external-secrets.io/v1) exist. Reuse the existing pipeline ServiceAccount,
+   vault-backend SecretStore and credential Secrets. The six ExternalSecrets use
+   Merge/Retain: their target Secrets must already exist. Existing webhook and
+   Coverity Secrets remain separate; no credentials are committed to Git.
+4. Preview the Argo diff. It should update the existing installation. It must not
+   create PipelineRuns/TaskRuns/Jobs or replace the webhook/Coverity credential Secrets.
+   The existing weekly PVC cleanup CronJob remains enabled.
+5. Perform the first manual sync and check listeners, Routes, ExternalSecrets and
+   pipeline definitions. Test a normal release afterward before enabling automated
+   management according to the team's operating policy.
+
+Argo uses Helm template rendering and cannot recover credentials through live
+Helm lookup. Keep webhook credentials.create=false and coverity.credentials.create=false
+for this handoff; the shared values are configured accordingly. A plain offline
+render must succeed without credential files:
+
+```bash
+helm template release-pipeline ./pipelines/chart -n devops \
+  -f config/application-build/values.yaml > /tmp/pipeline-manifests.yaml
+```
+
+After Argo takes ownership, stop Helm upgrades/rollbacks for these same resources.
+Do not run helm uninstall: it can delete the live installation. Keep Helm history
+as a reference and use reviewed Git revisions for Argo rollback. Do not assign a
+second Argo Application to resources already owned by another one. Live adoption,
+controller permissions and CRD compatibility must be verified on the customer cluster.
 
 ## Operating configuration
 
