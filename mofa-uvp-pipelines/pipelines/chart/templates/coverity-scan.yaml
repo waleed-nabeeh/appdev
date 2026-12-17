@@ -62,37 +62,4 @@ spec:
 {{- end }}
       script: |
 {{ .Files.Get "files/coverity-scan.sh" | indent 8 }}
----
-apiVersion: tekton.dev/v1
-kind: Pipeline
-metadata:
-  name: application-coverity-server-check
-  namespace: {{ .Release.Namespace }}
-spec:
-  tasks:
-    - name: check-server
-      timeout: 5m
-      taskSpec:
-        volumes:
-          - name: coverity-auth
-            secret:
-              secretName: {{ .Values.coverity.authSecretName | quote }}
-        steps:
-          - name: list-streams
-            image: {{ .Values.coverity.image | quote }}
-            imagePullPolicy: IfNotPresent
-            volumeMounts:
-              - {name: coverity-auth, mountPath: /coverity-auth, readOnly: true}
-            env:
-              - {name: SERVER_URL, value: {{ .Values.coverity.upload.url | quote }}}
-{{- range $key := list "HTTP_PROXY" "HTTPS_PROXY" "NO_PROXY" }}
-              - name: {{ $key }}
-                valueFrom:
-                  secretKeyRef:
-                    name: {{ $.Values.proxy.secretName }}
-                    key: {{ $key }}
-                    optional: true
-{{- end }}
-            script: |
-{{ .Files.Get "files/coverity-server-check.sh" | indent 14 }}
 {{- end }}

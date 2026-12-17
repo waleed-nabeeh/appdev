@@ -26,7 +26,7 @@ class CoverityScan(unittest.TestCase):
         self.auth = self.root / 'auth'
         self.auth.mkdir()
         self.calls = self.root / 'calls'
-        for tool in ('git', 'dotnet', 'coverity', 'cov-configure', 'cov-build', 'cov-analyze', 'cov-commit-defects', 'cov-manage-im'):
+        for tool in ('git', 'dotnet', 'coverity', 'cov-configure', 'cov-build', 'cov-analyze', 'cov-commit-defects'):
             p = self.bin / tool
             p.write_text('''#!/bin/bash
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
@@ -98,26 +98,6 @@ if [[ "${0##*/}" = coverity && "${OMIT_COUNT:-false}" != true ]]; then echo "   
         r = self.run_scan(COVERITY_STREAM_LOGS='true', EMIT_CHATTER='true', COVERITY_LOG_DETAIL='full')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('Executing command:', r.stdout)
-
-    def test_server_check_lists_only_and_keeps_password_off_arguments(self):
-        (self.auth / 'username').write_text('scanner')
-        (self.auth / 'password').write_text('secret-password')
-        server_script = SCRIPT.with_name('coverity-server-check.sh')
-        r = subprocess.run(['bash', str(server_script)], env=self.env, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        calls = self.calls.read_text()
-        self.assertIn('--mode streams --show --fields stream,language', calls)
-        self.assertIn('--on-new-cert distrust', calls)
-        self.assertNotIn('--add', calls)
-        self.assertNotIn('--update', calls)
-        self.assertNotIn('secret-password', calls + r.stdout + r.stderr)
-
-    def test_server_check_failure_is_not_success(self):
-        (self.auth / 'auth-key').write_text('private-key')
-        r = subprocess.run(['bash', str(SCRIPT.with_name('coverity-server-check.sh'))],
-                           env=dict(self.env, FAIL_TOOL='cov-manage-im'), capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn('stream listing completed', r.stdout)
 
     def test_frontend_local_no_upload(self):
         r = self.run_scan()

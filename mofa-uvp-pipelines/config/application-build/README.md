@@ -346,22 +346,6 @@ referenced without being adopted or modified. Transfer ownership deliberately if
 moving credentials to another manager. Server upload
 still requires per-service stream names and upload.enabled=true.
 
-### Check the server and discover existing streams
-
-After applying the chart, start **application-coverity-server-check** in the
-OpenShift console, namespace **devops**, using ServiceAccount **pipeline**.
-No parameters or source selection are needed. It uses the configured HTTPS URL,
-credential Secret and optional CA to run `cov-manage-im --mode streams --show`.
-This read-only operation lists existing streams visible to the account; it creates
-no projects or streams and uploads no scan results. Authentication/list access does
-not by itself prove scan-upload permission.
-
-If successful, use the returned exact stream names in the service mappings and
-then enable upload for the selected scans. If no suitable streams are visible,
-the Coverity administrator must identify or provision the intended destinations.
-TLS/authentication failures remain errors. The check has a five-minute timeout.
-The image uses imagePullPolicy=IfNotPresent to reuse a node's cached image.
-
 ## Azure webhook authentication
 
 Both backend and frontend listeners require HTTPS Basic authentication. Use the
