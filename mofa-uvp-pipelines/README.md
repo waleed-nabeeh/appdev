@@ -152,6 +152,20 @@ updates already committed to the application repository.
 
 ## Managing this chart through Argo CD
 
+The bootstrap Application is [config/argocd/mofa-pipelines-application.yaml](config/argocd/mofa-pipelines-application.yaml).
+It points to centralized-pipeline/master with the mofa-uvp-pipelines folder retained
+at repository root, uses the visa-argocd namespace and default AppProject, and keeps
+synchronization manual. These repository settings follow the supplied checkout;
+confirm the intended live branch, Argo instance namespace and AppProject before applying.
+After publishing the package to that repository, apply from the package directory:
+
+```bash
+oc apply -f config/argocd/mofa-pipelines-application.yaml
+```
+
+Review the first diff and leave Prune unchecked for the initial manual sync.
+The Application is outside the Helm templates and is bootstrapped separately.
+
 Argo manages the pipeline installation here; the separate pipeline setting for
 application Argo synchronization remains disabled. Publish the package with both
 pipelines/chart and config/application-build/values.yaml; chart defaults alone do

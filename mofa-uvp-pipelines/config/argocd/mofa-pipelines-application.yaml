@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mofa-pipelines
+  namespace: visa-argocd
+spec:
+  project: default
+  source:
+    repoURL: https://azuredevops.mofa.gov.sa/MOFA/UnifiedVisaPlatform/_git/centralized-pipeline
+    targetRevision: master
+    path: mofa-uvp-pipelines/pipelines/chart
+    helm:
+      version: v3
+      releaseName: release-pipeline
+      valueFiles:
+        - ../../config/application-build/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: devops
+  syncPolicy: {}
